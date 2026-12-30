@@ -49,6 +49,7 @@ from .constants import (
 )
 from .hosts import AIRadioHostsMixin
 from .media import AIRadioMediaMixin
+from .memory import AIRadioMemoryMixin
 from .models import DJQueueState
 from .queue_dj import AIRadioQueueDJMixin
 from .rendering import AIRadioRenderMixin
@@ -74,6 +75,7 @@ async def setup(
 class AIRadioProvider(
     AIRadioRuntimeMixin,
     AIRadioRenderMixin,
+    AIRadioMemoryMixin,
     AIRadioHostsMixin,
     AIRadioQueueDJMixin,
     AIRadioStorageMixin,
@@ -114,6 +116,7 @@ class AIRadioProvider(
         self._sections_file = self._storage_dir / "sections.json"
         self._hosts_file = self._storage_dir / "hosts.json"
         self._dj_file = self._storage_dir / "queue_dj.json"
+        self._memory_file = self._storage_dir / "break_memory.json"
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Return Config entries to configure this provider."""
@@ -131,6 +134,7 @@ class AIRadioProvider(
         await self._seed_preset_hosts()
         await self._refresh_preset_hosts()
         await self._load_queue_dj()
+        await self._load_break_memory()
         await self._wait_for_engines()
         await self._sync_show_library_items()
         self.logger.info(
@@ -162,6 +166,8 @@ class AIRadioProvider(
             ("ai_radio/hosts/template", self.host_template),
             ("ai_radio/hosts/presets/list", self.list_host_presets),
             ("ai_radio/engines/tts/list", self.list_tts_engines),
+            ("ai_radio/memory/get", self.get_break_memory),
+            ("ai_radio/memory/clear", self.clear_break_memory),
             ("ai_radio/queue_dj/set", self.set_queue_dj),
             ("ai_radio/queue_dj/status", self.get_queue_dj_status),
         )
@@ -374,6 +380,7 @@ class AIRadioProvider(
                 )
             self._hosts.pop(host_id)
             await self._write_hosts()
+            await self.clear_break_memory(host_id)
         self.logger.info("AI Radio host deleted: %s", host_id)
 
     async def host_template(self) -> dict[str, Any]:

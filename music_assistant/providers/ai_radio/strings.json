@@ -24,6 +24,10 @@
       "label": "Weather Request Timeout",
       "description": "How long to wait for the weather provider to respond, in seconds, before giving up."
     },
+    "break_memory": {
+      "label": "Avoid Repeating Recent Breaks",
+      "description": "Remember what each host said on air and hand its latest breaks, plus the news it reported in the last hours, to the AI engine so it picks new angles and stories instead of repeating itself. Turning this off only stops the automatic reminder: prompts that place <recent_breaks> or <recent_news> themselves still get them filled in."
+    },
     "tts_loudness_boost": {
       "label": "Spoken Clip Loudness Boost",
       "description": "How many decibels louder than the music the spoken clips play. Set it to 0 to play them at the same level as the music. Only applies while volume normalization is on."
