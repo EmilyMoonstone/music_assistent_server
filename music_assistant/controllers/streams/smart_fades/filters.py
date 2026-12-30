@@ -423,6 +423,8 @@ class StreamingCrossfadeFilter(Filter):
         fadein_curve: str = "qsin",
         limit_db: float | None = None,
         limit_ramp_samples: int = 0,
+        fadeout_duck: float | None = None,
+        duck_samples: int = 0,
     ):
         """
         Initialize streaming crossfade filter.
@@ -434,6 +436,10 @@ class StreamingCrossfadeFilter(Filter):
         :param fadein_curve: afade curve applied to the incoming stream.
         :param limit_db: Peak ceiling in dB the mix is limited to; None leaves it unlimited.
         :param limit_ramp_samples: Ease from full scale to the mix ceiling and back.
+        :param fadeout_duck: Fraction of the outgoing stream's level to remove over the
+            overlap instead of fading it out: it dips, stays down and only fades out at the
+            very end. None fades it out as usual.
+        :param duck_samples: Length of the dip and of the closing fade of a ducked overlap.
         """
         self.crossfade_samples = crossfade_samples
         self.pre_crossfade_samples = pre_crossfade_samples
@@ -441,6 +447,8 @@ class StreamingCrossfadeFilter(Filter):
         self.fadein_curve = fadein_curve
         self.limit_db = limit_db
         self.limit_ramp_samples = limit_ramp_samples
+        self.fadeout_duck = fadeout_duck
+        self.duck_samples = duck_samples
         super().__init__(logger)
 
     def apply(self, input_fadein_label: str, input_fadeout_label: str) -> list[str]:
@@ -452,6 +460,9 @@ class StreamingCrossfadeFilter(Filter):
         if pre:
             fadeout_chain += f",atrim=end_sample={pre + ns}"
             fadein_chain += f",adelay={pre}S:all=1"
+        fadeout = [f"{input_fadeout_label}{fadeout_chain}[xfade_out]"]
+        if self.fadeout_duck is not None:
+            fadeout = self._ducked_fadeout(input_fadeout_label, self.fadeout_duck)
         mix = "[xfade_out][xfade_in]amix=inputs=2:normalize=0"
         if self.limit_db is not None:
             mix += self._limit_mix(self.limit_db)
@@ -459,18 +470,42 @@ class StreamingCrossfadeFilter(Filter):
         # material. The final output stays unlabeled: this filter ends the chain and an
         # unconnected named output fails the whole graph.
         return [
-            f"{input_fadeout_label}{fadeout_chain}[xfade_out]",
+            *fadeout,
             f"{input_fadein_label}{fadein_chain}[xfade_in]",
             mix,
         ]
 
     def __repr__(self) -> str:
         """Return string representation of StreamingCrossfadeFilter."""
+        if self.fadeout_duck is not None:
+            return (
+                f"StreamingCrossfade(pre={self.pre_crossfade_samples}, "
+                f"ns={self.crossfade_samples}, duck={self.fadeout_duck})"
+            )
         if self.pre_crossfade_samples:
             return (
                 f"StreamingCrossfade(pre={self.pre_crossfade_samples}, ns={self.crossfade_samples})"
             )
         return f"StreamingCrossfade(ns={self.crossfade_samples})"
+
+    def _ducked_fadeout(self, input_fadeout_label: str, depth: float) -> list[str]:
+        """Return the chain that holds the outgoing stream down over the overlap."""
+        ns = self.crossfade_samples
+        pre = self.pre_crossfade_samples
+        dip = max(1, min(self.duck_samples, ns // 2))
+        # the stream is the sum of a part that stays and a part that fades out over the dip,
+        # which lands it on the ducked level sample-exactly, with no level expression
+        return [
+            f"{input_fadeout_label}asplit=2[duck_keep_in][duck_dip_in]",
+            f"[duck_keep_in]volume={round(1 - depth, 4)}[duck_keep]",
+            f"[duck_dip_in]volume={round(depth, 4)},"
+            f"afade=t=out:start_sample={pre}:nb_samples={dip}:curve={self.fadeout_curve}"
+            "[duck_dip]",
+            # what is left of the stream at the end of the overlap fades out, it never stops dead
+            "[duck_keep][duck_dip]amix=inputs=2:normalize=0,"
+            f"afade=t=out:start_sample={pre + ns - dip}:nb_samples={dip},"
+            f"atrim=end_sample={pre + ns}[xfade_out]",
+        ]
 
     def _limit_mix(self, ceiling_db: float) -> str:
         """Limit the sum without turning down the solo audio at either end."""
@@ -513,6 +548,7 @@ class VoiceOverMixFilter(Filter):
         logger: logging.Logger,
         overlap_seconds: float,
         ramp_seconds: float,
+        duck_depth: float = VOICE_OVER_DUCK_DEPTH,
     ) -> None:
         """
         Initialize the voice over mix filter.
@@ -520,8 +556,10 @@ class VoiceOverMixFilter(Filter):
         :param overlap_seconds: How long the voice plays over the incoming track.
         :param ramp_seconds: How long the incoming track takes to return to full level
             once the overlap has ended.
+        :param duck_depth: Fraction of the incoming track's level removed under the voice.
         """
         self.overlap_seconds = overlap_seconds
+        self.duck_depth = duck_depth
         self.ramp_seconds = ramp_seconds
         super().__init__(logger)
 
@@ -530,9 +568,7 @@ class VoiceOverMixFilter(Filter):
         overlap = self.overlap_seconds
         ramp = self.ramp_seconds
         # 1 - depth while the voice talks, a linear ramp back to 1 after it
-        envelope = (
-            f"1-{VOICE_OVER_DUCK_DEPTH}*max(0\\,min(1\\,({overlap:.3f}+{ramp:.3f}-t)/{ramp:.3f}))"
-        )
+        envelope = f"1-{self.duck_depth}*max(0\\,min(1\\,({overlap:.3f}+{ramp:.3f}-t)/{ramp:.3f}))"
         fadein_chain = f"volume=eval=frame:volume='{envelope}'"
         # the final output stays unlabeled: this filter ends the chain
         return [

@@ -70,8 +70,20 @@ Keine Funktion muss technisch wegfallen.
   (2-mal pro Stunde wird zu 30 Minuten Abstand) und schreibt die Datei neu. Der Rückweg zur alten
   App braucht darum eine Sicherung.
 
-## Offene Fragen
+## Stand
 
-1. Hörerwunsch: Wo wird er eingegeben, wenn eine Sendung wie ein Radiosender startet?
-2. Anzeige und Stopp der laufenden Sendung: nachbauen oder die normale Wiedergabe benutzen?
-3. Für den Test wird eine Kopie der drei Dateien gebraucht (nur lesen).
+Zweig `feature/mika-radio-2027`. Fertig sind die Schritte 1 bis 5 und von Schritt 7 der Teil in der
+Tonmischung (`get_lead_in` und `get_tail_duck_depth` in `models/plugin.py`).
+
+Nächster Schritt: diese beiden Haken im AI Radio benutzen, also Schritt 6 (Abstand, Höchstlänge und
+Absenkung beim Sprechen übers Intro) und der Rest von 7 (Sprechen übers Outro, Überblendung nie in
+den Gesang, Musikbett wartet auf das Songende). Vorlage: Commits 4e18b93a1, 332f51a57, 668be16e8.
+
+Tests: Im Testaufbau fehlen ffmpeg 8 und einige Pakete anderer Anbieter. Deshalb scheitern schon auf
+dem unveränderten Zweig Tests der Tonausgabe. Verglichen wird darum immer gegen den Commit davor.
+
+## Annahmen, von Emily noch änderbar
+
+1. Hörerwunsch: Startknopf mit Wunschfeld in der eigenen Oberfläche, gilt einmal für diese Sendung.
+2. Laufende Sendung: vorerst die normalen Wiedergabetasten, keine eigene Anzeige mit Stopp.
+3. Für den Test wird noch eine Kopie der drei Dateien gebraucht (nur lesen), der Zugang fehlt.

@@ -300,6 +300,7 @@ def _fade_stream_rig(
     current_item = SimpleNamespace(
         queue_id="queue-1",
         queue_item_id="current",
+        media_type=MediaType.TRACK,
         name="Current",
         streamdetails=SimpleNamespace(
             duration=16,
@@ -316,6 +317,7 @@ def _fade_stream_rig(
     next_item = SimpleNamespace(
         queue_id="queue-1",
         queue_item_id="next",
+        media_type=MediaType.TRACK,
         name="Next",
         streamdetails=SimpleNamespace(
             audio_format=PCM_16_STEREO,

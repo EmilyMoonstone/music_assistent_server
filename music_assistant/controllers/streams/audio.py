@@ -268,6 +268,7 @@ from music_assistant.models.music_provider import (
     ProviderStreamHeldError,
     ProviderStreamLimitError,
 )
+from music_assistant.models.plugin import PluginProvider
 
 if TYPE_CHECKING:
     from music_assistant_models.config_entries import ConfigValueType
@@ -286,6 +287,7 @@ if TYPE_CHECKING:
     from music_assistant.helpers.ffmpeg import FlowLayout
     from music_assistant.mass import MusicAssistant
     from music_assistant.models.player_protocol import PlayerProtocol
+    from music_assistant.models.plugin import LeadIn
     from music_assistant.models.provider import Provider
 
 # Bounded wait for a fade the outgoing stream is still mixing when the incoming
@@ -824,8 +826,11 @@ class _IncomingFadePrefetcher:
                 tail_overlap is not None
                 and next_item.queue_item_id != tail_overlap.next_queue_item_id
             )
-            or next_item.media_type != MediaType.TRACK
             or (streamdetails := next_item.streamdetails) is None
+            or (
+                (lead_in := self._audio.plugin_lead_in(next_item)) is None
+                and next_item.media_type != MediaType.TRACK
+            )
             # without a duration the read below cannot be kept clear of the track's end
             or not streamdetails.duration
             or (audio_buffer := cast("AudioBuffer | None", streamdetails.buffer)) is None
@@ -836,6 +841,8 @@ class _IncomingFadePrefetcher:
         overlap: float
         if tail_overlap is not None:
             overlap = tail_overlap.duration + VOICE_OVER_RAMP
+        elif lead_in is not None:
+            overlap = lead_in.seconds
         else:
             overlap = fade_window_seconds(crossfade_mode, standard_crossfade_duration)
         # never read a track to its end in the background: that would report it to its
@@ -3126,6 +3133,7 @@ class StreamsAudio:
                         standard_crossfade_duration,
                         fade_out_seconds=len(tail_window) / pcm_format.pcm_sample_size,
                         playback_speed=fade_in_playback_speed,
+                        lead_in=self.plugin_lead_in(next_queue_item),
                     )
                     crossfade_allowed = transition_mode != CrossfadeMode.DISABLED
             if not crossfade_allowed:
@@ -3154,6 +3162,12 @@ class StreamsAudio:
                         mode=transition_mode,
                         fade_out_data=fade_out_data,
                         fade_in_bytes_len=fade_in_buffer_size,
+                        lead_in=self.plugin_lead_in(next_queue_item),
+                        tail_duck_depth=(
+                            self.plugin_tail_duck_depth(streamdetails)
+                            if transition_mode == CrossfadeMode.VOICE_OVER
+                            else None
+                        ),
                     )
                     applied_mode = applied_crossfade_mode(smart_fade, transition_mode)
                     crossfade_timing = smart_fade.timing_info
@@ -3492,7 +3506,8 @@ class StreamsAudio:
                 # next track transition instead of the next stream session; a realtime
                 # source still gets its fade decided from what its boundary can
                 # actually deliver (see _select_buffered_crossfade)
-                if queue_track.media_type != MediaType.TRACK:
+                plugin_lead_in = self.plugin_lead_in(queue_track)
+                if queue_track.media_type != MediaType.TRACK and plugin_lead_in is None:
                     incoming_mode = CrossfadeMode.DISABLED
                 else:
                     incoming_mode = self.mass.streams.get_crossfade_mode(queue)
@@ -3563,7 +3578,8 @@ class StreamsAudio:
                             else CrossfadeMode.DISABLED
                         )
                     if requested_mode == CrossfadeMode.VOICE_OVER or (
-                        crossfade_buffer_size > 0 and requested_mode != CrossfadeMode.DISABLED
+                        (crossfade_buffer_size > 0 or plugin_lead_in is not None)
+                        and requested_mode != CrossfadeMode.DISABLED
                     ):
                         # the incoming track's audio may still be on its way: make sure it
                         # is being prepared, and play the tail out plainly meanwhile. A
@@ -3594,6 +3610,7 @@ class StreamsAudio:
                             standard_crossfade_duration,
                             fade_out_seconds=len(last_fadeout_part) / pcm_sample_size,
                             playback_speed=track_playback_speed,
+                            lead_in=plugin_lead_in,
                         )
                     if transition_mode == CrossfadeMode.DISABLED:
                         # nothing to fade into: flush the held-back tail of the previous track
@@ -3622,6 +3639,12 @@ class StreamsAudio:
                             mode=transition_mode,
                             fade_out_data=last_fadeout_part,
                             fade_in_bytes_len=incoming_crossfade_size,
+                            lead_in=plugin_lead_in,
+                            tail_duck_depth=(
+                                self.plugin_tail_duck_depth(last_streamdetails)
+                                if transition_mode == CrossfadeMode.VOICE_OVER
+                                else None
+                            ),
                         )
                         build_seconds = asyncio.get_event_loop().time() - build_started
                         timing_info = crossfade_smart_fade.timing_info
@@ -4139,6 +4162,49 @@ class StreamsAudio:
             for fd in pass_fds:
                 os.close(fd)
 
+    def plugin_lead_in(self, queue_item: QueueItem) -> LeadIn | None:
+        """
+        Return the lead-in a plugin asks for into its sound effect, or None for a cut.
+
+        :param queue_item: The incoming queue item.
+        """
+        if queue_item.media_type != MediaType.SOUND_EFFECT:
+            return None
+        if (streamdetails := queue_item.streamdetails) is None:
+            return None
+        provider = self.mass.get_provider(streamdetails.provider)
+        if not isinstance(provider, PluginProvider):
+            return None
+        try:
+            lead_in = provider.get_lead_in(streamdetails)
+        except Exception as err:  # noqa: BLE001 - a plugin's mistake must not end the stream
+            self.logger.warning(
+                "Plugin %s failed to give a lead-in: %s", streamdetails.provider, err
+            )
+            return None
+        return lead_in if lead_in is not None and lead_in.seconds > 0 else None
+
+    def plugin_tail_duck_depth(self, streamdetails: StreamDetails) -> float | None:
+        """
+        Return how far a plugin wants the next track turned down under its item's tail.
+
+        :param streamdetails: The stream details of the outgoing item.
+        :return: The fraction of the level to remove, or None for the default.
+        """
+        if streamdetails.tail_overlap is None:
+            return None
+        provider = self.mass.get_provider(streamdetails.provider)
+        if not isinstance(provider, PluginProvider):
+            return None
+        try:
+            depth = provider.get_tail_duck_depth(streamdetails)
+        except Exception as err:  # noqa: BLE001 - a plugin's mistake must not end the stream
+            self.logger.warning(
+                "Plugin %s failed to give a duck depth: %s", streamdetails.provider, err
+            )
+            return None
+        return None if depth is None else min(1.0, max(0.0, depth))
+
     def crossfade_allowed(
         self,
         queue_item: QueueItem,
@@ -4210,8 +4276,8 @@ class StreamsAudio:
         if not next_item:
             # there is no next item!
             return False
-        # check if next item is a track
-        if next_item.media_type != MediaType.TRACK:
+        # check if next item is a track, or a sound effect whose plugin asks for a lead-in
+        if next_item.media_type != MediaType.TRACK and self.plugin_lead_in(next_item) is None:
             self.logger.debug("Skipping crossfade: next item is not a track")
             return False
         allow_same_album = self.mass.config.get_raw_core_config_value(
@@ -6166,9 +6232,10 @@ class StreamsAudio:
         self,
         streamdetails: StreamDetails,
         crossfade_mode: CrossfadeMode,
-        standard_crossfade_duration: int,
+        standard_crossfade_duration: float,
         fade_out_seconds: float,
         playback_speed: float = 1.0,
+        lead_in: LeadIn | None = None,
     ) -> tuple[CrossfadeMode, float]:
         """
         Select the crossfade this boundary can carry.
@@ -6183,12 +6250,17 @@ class StreamsAudio:
         :param standard_crossfade_duration: Configured standard overlap in seconds.
         :param fade_out_seconds: Held-back outgoing tail in seconds.
         :param playback_speed: Incoming track playback-speed multiplier.
+        :param lead_in: The lead-in a plugin asks for into the incoming item, if any; it
+            replaces the requested crossfade with a standard one of its own length.
         :return: Effective mode and fade-in duration in seconds; for a voice over the
             fade-in also covers the ramp back to full level after the window.
         """
         audio_buffer = streamdetails.buffer
         if crossfade_mode == CrossfadeMode.DISABLED or playback_speed <= 0:
             return CrossfadeMode.DISABLED, 0
+        if lead_in is not None:
+            crossfade_mode = CrossfadeMode.STANDARD_CROSSFADE
+            standard_crossfade_duration = lead_in.seconds
         if audio_buffer is None:
             reason = "no prepared audio"
         elif audio_buffer.has_error:

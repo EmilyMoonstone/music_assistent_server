@@ -82,6 +82,7 @@ def resident_buffer(*, duration_available: float = 45.0, eof: bool = True) -> Au
 def flow_queue_item(item_id: str, name: str, duration: int = 300) -> SimpleNamespace:
     """Build a flow-streamable track with a prepared buffer."""
     streamdetails = SimpleNamespace(
+        provider="test--1",
         audio_format=TEST_PCM_FORMAT,
         buffer=resident_buffer(),
         fade_in=False,

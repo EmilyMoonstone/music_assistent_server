@@ -87,6 +87,22 @@ class AIAttachment:
     mime_type: str | None = None  # guessed from the file name when None
 
 
+@dataclass(kw_only=True)
+class LeadIn:
+    """
+    How the track before blends into one of a plugin's items.
+
+    Server-side only: never serialized to clients.
+    """
+
+    seconds: float  # how long before the end of that track the item starts
+    # False starts the item at full level, True fades it in as an ordinary crossfade does
+    fade_in: bool = True
+    # fraction of the track's level removed under the item for the whole overlap, as a
+    # voice talking over an outro wants it; None fades the track out over the overlap
+    duck_depth: float | None = None
+
+
 class PluginProvider(
     MediaCatalogMixin, RecommendationsMixin, MusicDiscoveryMixin, AudioSourceMixin, Provider
 ):
@@ -124,6 +140,30 @@ class PluginProvider(
         :param queue_id: The queue that is about to start playing.
         :param start_index: The queue index playback starts at.
         """
+
+    def get_lead_in(self, streamdetails: StreamDetails) -> LeadIn | None:
+        """
+        Return how the track before blends into this plugin's sound effect, or None for a cut.
+
+        Only used on a queue that crossfades: the lead-in then replaces the crossfade the
+        queue is set to for this one transition. Called while audio streams, so it must
+        not block.
+
+        :param streamdetails: The stream details of this plugin's sound effect.
+        """
+        return None
+
+    def get_tail_duck_depth(self, streamdetails: StreamDetails) -> float | None:
+        """
+        Return how far the next track is turned down under an item's tail overlap.
+
+        The fraction of the track's level to remove, or None for the default. Called while
+        audio streams, so it must not block.
+
+        :param streamdetails: The stream details of this plugin's item, which declare a
+            tail overlap.
+        """
+        return None
 
     async def get_tts_engines(self) -> list[TTSEngine]:
         """

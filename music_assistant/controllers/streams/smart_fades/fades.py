@@ -14,11 +14,16 @@ from typing import TYPE_CHECKING
 from music_assistant.constants import VERBOSE_LOG_LEVEL
 from music_assistant.controllers.streams.constants import VOICE_OVER_RAMP
 from music_assistant.controllers.streams.smart_fades.filters import (
+    MIX_CEILING_DB,
+    VOICE_OVER_DUCK_DEPTH,
     Filter,
     StreamingCrossfadeFilter,
     VoiceOverMixFilter,
 )
-from music_assistant.controllers.streams.smart_fades.helpers import SMART_CROSSFADE_DURATION
+from music_assistant.controllers.streams.smart_fades.helpers import (
+    LEAD_IN_DUCK_SECONDS,
+    SMART_CROSSFADE_DURATION,
+)
 from music_assistant.controllers.streams.smart_fades.models import (
     CrossfadeTimingInfo,
     SmartFadeNotApplicable,
@@ -365,6 +370,8 @@ class StandardCrossFade(SmartFade):
         logger: logging.Logger,
         crossfade_duration: float = 10.0,
         trailing_silence_bytes: int = 0,
+        fade_in: bool = True,
+        duck_depth: float | None = None,
     ) -> None:
         """
         Initialize StandardCrossFade.
@@ -373,10 +380,15 @@ class StandardCrossFade(SmartFade):
         :param crossfade_duration: Length of the crossfade overlap in seconds.
         :param trailing_silence_bytes: Trailing silence in the outgoing tail that
             ``apply()`` slices off before crossfading.
+        :param fade_in: False plays the incoming audio at full level from its first sample.
+        :param duck_depth: Fraction of the outgoing audio's level removed for the whole
+            overlap, which then only fades out at its very end; None fades it out.
         """
         super().__init__(logger)
         self.crossfade_duration = crossfade_duration
         self.trailing_silence_bytes = trailing_silence_bytes
+        self.fade_in = fade_in
+        self.duck_depth = duck_depth
         self.crossfade_size: int = 0
 
     def build(
@@ -409,7 +421,15 @@ class StandardCrossFade(SmartFade):
         # the streaming variant, so a fade-in that is still arriving (realtime
         # source) is blended and delivered as it comes in
         self.filters = [
-            StreamingCrossfadeFilter(logger=self.logger, crossfade_samples=crossfade_samples),
+            StreamingCrossfadeFilter(
+                logger=self.logger,
+                crossfade_samples=crossfade_samples,
+                fadein_curve="qsin" if self.fade_in else "nofade",
+                # the incoming audio at full level over the outgoing one can clip
+                limit_db=None if self.fade_in else MIX_CEILING_DB,
+                fadeout_duck=self.duck_depth,
+                duck_samples=int(pcm_format.sample_rate * LEAD_IN_DUCK_SECONDS),
+            ),
         ]
 
     async def apply(
@@ -507,9 +527,16 @@ class VoiceOverFade(SmartFade):
     returning to full level over ``VOICE_OVER_RAMP`` seconds once it has ended.
     """
 
-    def __init__(self, logger: logging.Logger) -> None:
-        """Initialize VoiceOverFade."""
+    def __init__(self, logger: logging.Logger, duck_depth: float | None = None) -> None:
+        """
+        Initialize VoiceOverFade.
+
+        :param logger: Logger for debug output.
+        :param duck_depth: Fraction of the track's level removed under the tail, None for
+            the default.
+        """
         super().__init__(logger)
+        self.duck_depth = VOICE_OVER_DUCK_DEPTH if duck_depth is None else duck_depth
         self.overlap_size: int = 0
         self.blend_in_size: int = 0
 
@@ -540,6 +567,7 @@ class VoiceOverFade(SmartFade):
                 logger=self.logger,
                 overlap_seconds=overlap,
                 ramp_seconds=ramp_size / pcm_format.pcm_sample_size,
+                duck_depth=self.duck_depth,
             ),
         ]
 

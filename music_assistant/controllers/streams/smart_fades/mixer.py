@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from music_assistant_models.streamdetails import StreamDetails
 
     from music_assistant.controllers.streams.controller import StreamsController
+    from music_assistant.models.plugin import LeadIn
 
 # marks the end of the mix stream on the pump queue (a chunk is always bytes)
 _MIX_DONE = object()
@@ -55,6 +56,8 @@ class SmartFadesMixer:
         mode: CrossfadeMode,
         fade_out_data: bytes,
         fade_in_bytes_len: int,
+        lead_in: LeadIn | None = None,
+        tail_duck_depth: float | None = None,
     ) -> SmartFade:
         """
         Pick the SmartFade implementation, prime its filters, and return it.
@@ -71,10 +74,14 @@ class SmartFadesMixer:
         :param mode: Smart fades mode (SMART_CROSSFADE, STANDARD_CROSSFADE or VOICE_OVER).
         :param fade_out_data: PCM buffer of the outgoing track's tail.
         :param fade_in_bytes_len: Expected length in bytes of the fade-in input.
+        :param lead_in: The lead-in a plugin asks for into the incoming item, which shapes
+            a standard crossfade.
+        :param tail_duck_depth: How far a voice over turns the incoming track down, None for
+            the default.
         """
         if mode == CrossfadeMode.VOICE_OVER:
             # a declared transition: played as declared, never planned or degraded
-            voice_over = VoiceOverFade(logger=self.logger)
+            voice_over = VoiceOverFade(logger=self.logger, duck_depth=tail_duck_depth)
             voice_over.build(len(fade_out_data), fade_in_bytes_len, pcm_format)
             self.logger.debug(
                 "Built voice over: tail=%.2fs fade_in=%.2fs overlap=%.2fs",
@@ -101,6 +108,7 @@ class SmartFadesMixer:
                 pcm_format=pcm_format,
                 standard_crossfade_duration=standard_crossfade_duration,
                 fade_out_analysis=fade_out_analysis,
+                lead_in=lead_in,
             )
         return smart_fade
 
@@ -161,6 +169,7 @@ class SmartFadesMixer:
         pcm_format: AudioFormat,
         standard_crossfade_duration: int,
         fade_out_analysis: AudioAnalysisData | None = None,
+        lead_in: LeadIn | None = None,
     ) -> StandardCrossFade:
         """
         Build a StandardCrossFade — the tail of the degradation chain, never fails.
@@ -174,6 +183,7 @@ class SmartFadesMixer:
         :param standard_crossfade_duration: Duration in seconds for standard crossfade.
         :param fade_out_analysis: Outgoing analysis retained from a failed smart
             build, or ``None`` for the regular standard path.
+        :param lead_in: The lead-in a plugin asks for into the incoming item, if any.
         """
         trailing_silence_bytes = 0
         try:
@@ -194,10 +204,18 @@ class SmartFadesMixer:
             # a failed measurement counts no trailing silence instead of killing
             # the stream
             self.logger.warning("Measuring trailing silence failed: %s", err)
+        crossfade_duration: float = standard_crossfade_duration
+        if lead_in is not None:
+            # a lead-in counts from the end of the track, so the silence that is cut off
+            # there shortens it instead of moving the item further into the track
+            silence_seconds = trailing_silence_bytes / pcm_format.pcm_sample_size
+            crossfade_duration = max(0.0, lead_in.seconds - silence_seconds)
         smart_fade = StandardCrossFade(
             logger=self.logger,
-            crossfade_duration=standard_crossfade_duration,
+            crossfade_duration=crossfade_duration,
             trailing_silence_bytes=trailing_silence_bytes,
+            fade_in=lead_in.fade_in if lead_in else True,
+            duck_depth=lead_in.duck_depth if lead_in else None,
         )
         smart_fade.build(len(fade_out_data) - trailing_silence_bytes, fade_in_bytes_len, pcm_format)
         self.logger.debug(
@@ -207,7 +225,7 @@ class SmartFadesMixer:
             trailing_silence_bytes / pcm_format.pcm_sample_size,
             (len(fade_out_data) - trailing_silence_bytes) / pcm_format.pcm_sample_size,
             fade_in_bytes_len / pcm_format.pcm_sample_size,
-            float(standard_crossfade_duration),
+            crossfade_duration,
             smart_fade.timing_info.crossfade_duration,
         )
         return smart_fade
