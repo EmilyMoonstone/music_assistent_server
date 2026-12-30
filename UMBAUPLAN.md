@@ -72,13 +72,22 @@ Keine Funktion muss technisch wegfallen.
 
 ## Stand
 
-Zweig `feature/mika-radio-2027`. Der Server-Teil ist fertig umgezogen: Schritte 1 bis 7, das
-Sendeprotokoll (`ai_radio/breaks/log`) und das Probehören (`ai_radio/hosts/probe`).
+Zweig `feature/mika-radio-2027` in beiden Ordnern (`server`, `frontend`). Angehalten, bis es wieder
+freigegeben wird.
 
-Nächste Schritte: die gespeicherten Daten prüfen, sobald `ma-token.txt` da ist, und die eigene
-Oberfläche umbauen.
+Der Server-Teil ist umgezogen: Schritte 1 bis 7, das Sendeprotokoll (`ai_radio/breaks/log`) und das
+Probehören (`ai_radio/hosts/probe`). Der breite Vergleich der Tontests vor und nach dem Umbau wurde
+durch einen Neustart abgebrochen und ist noch offen: `werkzeug/vergleich.sh 3260d8481` (braucht rund
+850 MB Speicher und über eine Stunde).
 
-Für die Oberfläche: Das Protokoll kennt neue Gründe, die noch keinen Text haben:
+Oberfläche: halb fertig, als WIP lokal gespeichert, Grundlage ist Version 2.17.423. Alle Konflikte
+sind aufgelöst, aber noch nichts ist geprüft (keine Pakete installiert, kein Typ-Check, keine Tests).
+Nächster Schritt: Pakete installieren, Typ-Check und Tests, `ShowCard.test.ts` vom alten Befehl
+`ai_radio/start` auf `ai_radio/stations/wish` plus normales Abspielen umstellen.
+
+Danach: die gespeicherten Daten prüfen, sobald `ma-token.txt` da ist.
+
+Für die Oberfläche: Das Protokoll kennt neue Gründe, die Texte brauchen:
 `player_does_not_mix`, `load_timeout`, `load_failed`, `next_not_a_track` und bei ausgelassenen
 Moderationen `paused`. `staging_failed`, `queue_changed` und `staged_gone` gibt es nicht mehr, und
 `skipped` enthält nur noch `code`, keinen Fehlertext mehr.
