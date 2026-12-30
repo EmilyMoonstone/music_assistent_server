@@ -172,6 +172,9 @@ ATTR_WEATHER_REQUIRED = "ai_radio_weather_required"
 # per-section opt-in: a break from a section that allows it may carry its tail over the
 # next record's intro (a "post")
 ATTR_ALLOW_POST = "ai_radio_allow_post"
+# per-section opt-in, the counterpart of a post: a break from a section that allows it may
+# start over the outro of the record before it, once the singing is over
+ATTR_ALLOW_TALK_OVER = "ai_radio_allow_talk_over"
 # the jingles picked to open and to close a clip when its script was written, "" for none
 ATTR_JINGLE = "ai_radio_jingle"
 ATTR_JINGLE_AFTER = "ai_radio_jingle_after"
@@ -184,10 +187,10 @@ ATTR_JINGLE_AFTER_MODE = "ai_radio_jingle_after_mode"
 # record ducked under the voice. With a break of B seconds and W seconds of intro before the
 # vocal:
 #
-#   overlap = min(W - VOICE_OVER_RAMP, B - POST_MIN_HEAD_SECONDS)  # noqa: ERA001
+#   overlap = min(W - gap, B - POST_MIN_HEAD_SECONDS)  # noqa: ERA001
 #
-# so the music is back at full level (the stream controller's ramp) when the vocal enters.
-# what a host can change about its posts: the gap between the end of the voice and the vocal,
+# The default gap is as long as the stream controller's ramp, so the music is back at full
+# level when the vocal enters. What a host can change about its posts: the gap between the end of the voice and the vocal,
 # the longest stretch it talks over the intro (0 for no cap), and how far the music drops
 # under the voice
 POST_TAIL_GAP = 0.4
@@ -196,6 +199,10 @@ POST_MAX_RANGE = (0.0, 30.0)
 DEFAULT_POST_DUCK_PERCENT = 60
 POST_DUCK_RANGE = (0, 90)
 POST_MIN_SECONDS = 1.5  # shortest overlap worth doing; below it the break plays whole
+# A talk-over starts the break over the record before it, the same gap after its singing
+# ends. The longest stretch and the duck apply to it too. A last sung line with nothing timed
+# after it is taken to run this long.
+TALK_OVER_LAST_LINE_SECONDS = 6.0
 POST_MIN_HEAD_SECONDS = 1.0  # the break keeps at least this much before the record comes in
 # MA's lyrics lookup walks every metadata provider; past this budget the break plays whole
 POST_LYRICS_TIMEOUT = 8.0

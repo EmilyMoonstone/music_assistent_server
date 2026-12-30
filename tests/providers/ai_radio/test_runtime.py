@@ -997,6 +997,7 @@ def test_merged_weather_and_news_clip_is_not_weather_required() -> None:
     assert planned[0].weather_required is False
 
 
+@pytest.mark.parametrize("field", ["allow_post", "allow_talk_over"])
 @pytest.mark.parametrize(
     ("weather_allows", "news_allows", "expected"),
     [
@@ -1006,14 +1007,14 @@ def test_merged_weather_and_news_clip_is_not_weather_required() -> None:
     ],
 )
 def test_merged_clip_carries_over_only_when_every_section_allows_it(
-    weather_allows: bool, news_allows: bool, expected: bool
+    field: str, weather_allows: bool, news_allows: bool, expected: bool
 ) -> None:
-    """One merged recording may put any of its sections over the record, so all must opt in."""
+    """One merged recording may put any of its sections over a record, so all must opt in."""
     runtime = DummyRuntime()
     _set_runtime_mass(runtime, SimpleNamespace(metadata=SimpleNamespace(locale="en_US")))
     station = _merge_weather_news_station()
-    station["sections"][0]["allow_post"] = weather_allows
-    station["sections"][1]["allow_post"] = news_allows
+    station["sections"][0][field] = weather_allows
+    station["sections"][1][field] = news_allows
     tracks = [
         {"index": 0, "songinfo": "A - One", "duration": 200},
         {"index": 1, "songinfo": "B - Two", "duration": 200},
@@ -1031,7 +1032,7 @@ def test_merged_clip_carries_over_only_when_every_section_allows_it(
     )
 
     assert len(planned) == 1
-    assert planned[0].allow_post is expected
+    assert getattr(planned[0], field) is expected
 
 
 def test_mixed_purpose_section_without_a_weather_guard_is_not_weather_required() -> None:

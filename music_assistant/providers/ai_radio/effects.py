@@ -6,7 +6,7 @@ import json
 import math
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from music_assistant_models.errors import InvalidDataError
@@ -82,6 +82,9 @@ class ClipEffects:
     bed: EffectSound | None = None
     # the jingle closing the break, leading into the next song
     after: EffectSound | None = None
+    # seconds the bed waits before it fades in, while the song before still plays under
+    # the voice of a break that starts over its outro
+    bed_delay: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,6 +526,7 @@ def effect_filters(effects: ClipEffects, voice_seconds: int | None) -> list[str 
         # the duration is whole seconds and cut short, so the voice may run on for almost
         # a second more: the padding covers that, and the fade only starts once it is over
         filters.append(f"apad=pad_dur={MUSIC_BED_TAIL_SECONDS + 1}")
+        delay = f",adelay={round(effects.bed_delay * 1000)}:all=1" if effects.bed_delay else ""
         filters.append(
             ComplexFilter(
                 body="amix=inputs=2:duration=first:normalize=0",
@@ -531,7 +535,7 @@ def effect_filters(effects: ClipEffects, voice_seconds: int | None) -> list[str 
                         path=bed.path,
                         filters=(
                             f"volume={round(bed.gain_db, 2)}dB,"
-                            f"afade=t=in:d={MUSIC_BED_FADE_IN_SECONDS}"
+                            f"afade=t=in:d={MUSIC_BED_FADE_IN_SECONDS}{delay}"
                         ),
                         input_args=["-stream_loop", "-1"],
                     )
@@ -562,6 +566,32 @@ def effect_filters(effects: ClipEffects, voice_seconds: int | None) -> list[str 
         )
         filters.append(ComplexFilter(body=body, inputs=[closer]))
     return filters
+
+
+def bed_after_song(
+    effects: ClipEffects, song_seconds: float, voice_seconds: int | None
+) -> ClipEffects | None:
+    """
+    Return a break's effects with its bed held back until the song under it is over.
+
+    None when the bed was all there was and no room is left for it.
+
+    :param effects: The sounds the break is dressed with.
+    :param song_seconds: How long the song before still plays under the break.
+    :param voice_seconds: The whole seconds the voice runs, None when unknown.
+    """
+    if effects.bed is None:
+        return effects
+    # an opener plays first, so the voice, and the bed under it, start that much later
+    opener = (
+        max(0.0, effects.jingle.seconds - JINGLE_VOICE_OVERLAP_SECONDS) if effects.jingle else 0.0
+    )
+    delay = round(max(0.0, song_seconds - opener), 2)
+    if voice_seconds is not None and delay >= voice_seconds:
+        # held back that long the bed would only come in after the voice, so it is left out
+        bare = replace(effects, bed=None)
+        return bare if bare.jingle or bare.after else None
+    return replace(effects, bed_delay=delay)
 
 
 def _after_overlap(effects: ClipEffects) -> float:

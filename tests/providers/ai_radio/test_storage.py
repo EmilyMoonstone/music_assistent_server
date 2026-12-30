@@ -119,28 +119,27 @@ def test_normalize_section_normalizes_invalid_web_search_and_constraints() -> No
     assert normalized["constraints"] == {"max_chars": 450}
 
 
+@pytest.mark.parametrize("field", ["allow_post", "allow_talk_over"])
 @pytest.mark.parametrize(
-    ("section_fields", "expected"),
+    ("value", "stored"),
     [
-        pytest.param({"allow_post": True}, {"allow_post": True}, id="on"),
-        pytest.param({"allow_post": 1}, {"allow_post": True}, id="truthy becomes a real bool"),
-        pytest.param({"allow_post": False}, {}, id="off is not stored"),
-        pytest.param({"allow_post": None}, {}, id="none is not stored"),
-        pytest.param({}, {}, id="never set"),
+        pytest.param(True, True, id="on"),
+        pytest.param(1, True, id="truthy becomes a real bool"),
+        pytest.param(False, None, id="off is not stored"),
+        pytest.param(None, None, id="none is not stored"),
     ],
 )
-def test_normalize_section_stores_allow_post_only_when_on(
-    section_fields: dict[str, Any], expected: dict[str, Any]
+def test_normalize_section_stores_an_overlap_only_when_on(
+    field: str, value: Any, stored: bool | None
 ) -> None:
     """A section that never opted in comes back without the key, as the presets do."""
     storage = DummyStorage()
+    section = {"id": "back_announce", "name": "Back announce", "type": "ai_text", "prompt": "Talk."}
 
-    normalized = storage._normalize_section(
-        {"id": "back_announce", "name": "Back announce", "type": "ai_text", "prompt": "Talk."}
-        | section_fields
-    )
+    normalized = storage._normalize_section(section | {field: value})
 
-    assert {key: normalized[key] for key in normalized if key == "allow_post"} == expected
+    assert normalized.get(field) is stored
+    assert field not in storage._normalize_section(section)
 
 
 def test_normalize_station_rejects_missing_source_playlist_id() -> None:

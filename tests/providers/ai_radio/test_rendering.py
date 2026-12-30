@@ -89,6 +89,7 @@ from music_assistant.providers.ai_radio.constants import (
     TTS_SPEECHNORM_FILTER,
 )
 from music_assistant.providers.ai_radio.effects import normalize_effects
+from music_assistant.providers.ai_radio.lead_in import AIRadioLeadInMixin
 from music_assistant.providers.ai_radio.memory import AIRadioMemoryMixin
 from music_assistant.providers.ai_radio.models import DJQueueState, RenderHealth
 from music_assistant.providers.ai_radio.rendering import AIRadioRenderMixin
@@ -110,7 +111,11 @@ def resolved_ai_engine(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 class DummyRenderer(
-    ProviderEventRecorder, AIRadioMemoryMixin, AIRadioRenderMixin, AIRadioClipEffectsMixin
+    ProviderEventRecorder,
+    AIRadioMemoryMixin,
+    AIRadioRenderMixin,
+    AIRadioLeadInMixin,
+    AIRadioClipEffectsMixin,
 ):
     """Minimal harness exposing the render path."""
 
@@ -1734,6 +1739,31 @@ async def test_a_posting_clip_declares_its_overlap_from_the_stored_analysis() ->
     get_track_lyrics.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("effects", "onset", "expected"),
+    [
+        pytest.param({"post_gap_seconds": 1.5}, 6.0, 4.5, id="the host's gap to the singing"),
+        pytest.param({"post_max_seconds": 3}, 6.0, 3.0, id="the host's longest stretch"),
+        pytest.param({"post_gap_seconds": 3}, 4.0, None, id="a gap that leaves too little"),
+    ],
+)
+async def test_the_host_sets_how_a_break_carries_over(
+    effects: dict[str, Any], onset: float, expected: float | None
+) -> None:
+    """A host's distance to the singing and its longest stretch shape the overlap."""
+    renderer = DummyRenderer()
+    _host_with_effects(renderer, **effects)
+    clip = _posting_clip_item()
+    clip.extra_attributes[ATTR_HOST_ID] = "mika"
+    _attach_queue(renderer, [clip])
+    _attach_post(renderer, _track_item(), analysis_onset=onset)
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    overlap = streamdetails.tail_overlap
+    assert (overlap.duration if overlap else None) == expected
+
+
 async def test_the_analysis_is_read_for_the_copy_that_streams() -> None:
     """The queue's load keeps valid streamdetails, and they name the copy whose analysis is read."""
     renderer = DummyRenderer()
@@ -3007,6 +3037,58 @@ async def test_a_section_can_close_with_a_jingle_only_when_it_cannot_post(
 
     assert ("AFTER" in renderer.llm_prompts[0]) is not post_fits
     assert item.extra_attributes[ATTR_JINGLE_AFTER] == closer
+
+
+@pytest.mark.parametrize(
+    ("mode", "talks_over", "opener"),
+    [
+        pytest.param("no_post", False, "/media/indie.mp3", id="no talk-over, so a jingle"),
+        pytest.param("no_post", True, "", id="the talk-over opens it"),
+        pytest.param("always", True, "/media/indie.mp3", id="asked for every time"),
+    ],
+)
+async def test_a_break_over_the_song_before_opens_without_a_jingle(
+    mode: str, talks_over: bool, opener: str
+) -> None:
+    """A break that starts over an outro needs no opener, unless its section insists."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, chance=0)
+    renderer.next_genres = set()
+    renderer.llm_reply = "JINGLE: 2\nGood evening."
+    cast("Any", renderer)._talks_over = lambda _item: talks_over
+    item = _clip_item(
+        "sess_001",
+        **TRANSITION,
+        **{ATTR_JINGLE_BEFORE_MODE: mode, ATTR_JINGLE_AFTER_MODE: "never"},
+    )
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert item.extra_attributes[ATTR_JINGLE] == opener
+
+
+@pytest.mark.parametrize(
+    ("talk_over", "delay"),
+    [
+        pytest.param(3.0, 3.0, id="the whole talk-over"),
+        pytest.param(20.0, 6.0, id="at most half the break"),
+    ],
+)
+async def test_the_bed_waits_for_the_song_under_the_voice(
+    monkeypatch: pytest.MonkeyPatch, talk_over: float, delay: float
+) -> None:
+    """Under a break over an outro the bed only comes in once that song is over."""
+    _stub_sound_tags(monkeypatch)
+    renderer = DummyRenderer()
+    _host_with_effects(renderer, music_bed="/media/bed.mp3")
+    cast("Any", renderer)._talk_over_seconds = lambda _item: talk_over
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert streamdetails.data.effects.bed_delay == pytest.approx(delay, abs=1.0)
 
 
 async def test_a_news_section_can_go_without_its_jingle() -> None:

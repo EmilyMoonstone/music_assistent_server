@@ -72,12 +72,10 @@ Keine Funktion muss technisch wegfallen.
 
 ## Stand
 
-Zweig `feature/mika-radio-2027`. Fertig sind die Schritte 1 bis 5 und von Schritt 7 der Teil in der
-Tonmischung (`get_lead_in` und `get_tail_duck_depth` in `models/plugin.py`).
+Zweig `feature/mika-radio-2027`. Fertig sind die Schritte 1 bis 7.
 
-Nächster Schritt: diese beiden Haken im AI Radio benutzen, also Schritt 6 (Abstand, Höchstlänge und
-Absenkung beim Sprechen übers Intro) und der Rest von 7 (Sprechen übers Outro, Überblendung nie in
-den Gesang, Musikbett wartet auf das Songende). Vorlage: Commits 4e18b93a1, 332f51a57, 668be16e8.
+Nächster Schritt: das Sendeprotokoll (Vorlage: Commit 668be16e8), danach das Probehören (Vorlage:
+Commit ca5782c28).
 
 Tests: Im Testaufbau fehlen ffmpeg 8 und einige Pakete anderer Anbieter. Deshalb scheitern schon auf
 dem unveränderten Zweig Tests der Tonausgabe. Verglichen wird darum immer gegen den Commit davor.

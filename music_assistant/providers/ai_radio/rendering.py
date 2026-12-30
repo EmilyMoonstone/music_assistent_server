@@ -37,7 +37,6 @@ from music_assistant.constants import (
     CONF_VOLUME_NORMALIZATION_TARGET,
     CONF_VOLUME_NORMALIZATION_TRACKS,
 )
-from music_assistant.controllers.streams.constants import VOICE_OVER_RAMP
 from music_assistant.helpers.audio import parse_ebur128_metrics
 from music_assistant.helpers.ffmpeg import get_ffmpeg_stream, tls_verify_args, user_agent_args
 from music_assistant.helpers.plugin_engines import resolve_ai_engine_setting
@@ -82,6 +81,7 @@ from .constants import (
     POST_LYRICS_TIMEOUT,
     POST_MIN_HEAD_SECONDS,
     POST_MIN_SECONDS,
+    POST_TAIL_GAP,
     RECENT_NEWS_PLACEHOLDER,
     RENDER_AHEAD_ITEMS,
     RENDER_COOLDOWN_SECONDS,
@@ -91,12 +91,12 @@ from .constants import (
     TTS_SPEECHNORM_FILTER,
     WEATHER_PLACEHOLDER_TOKENS,
 )
-from .effects import ClipEffects, dressed_duration, effect_filters
-from .helpers import coerce_int, format_ai_radio_timestamp, soft_limit_text
+from .effects import ClipEffects, bed_after_song, dressed_duration, effect_filters
+from .helpers import coerce_float, coerce_int, format_ai_radio_timestamp, soft_limit_text
 from .post_window import lyric_onset
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
 
     from music_assistant_models.config_entries import ConfigValueType, ProviderConfig
     from music_assistant_models.enums import MediaType
@@ -166,6 +166,12 @@ class AIRadioRenderMixin:
             self, queue_item: QueueItem, host_id: str, plan: JinglePlan, text: str
         ) -> str: ...
 
+        async def _plan_lead_in(self, queue_item: QueueItem, clip_id: str) -> None: ...
+
+        def _talk_over_seconds(self, queue_item: QueueItem) -> float: ...
+
+        def _forget_lead_in(self, clip_id: str) -> None: ...
+
     _render_locks: dict[str, asyncio.Lock]
     _media_cache: dict[str, _CachedClipMedia]
     _engine_loudness: dict[tuple[str, str, str], float]
@@ -209,6 +215,11 @@ class AIRadioRenderMixin:
 
             if tail_overlap is not None and effects is not None:
                 effects = post_effects if post_effects.jingle else None
+            if effects is not None and (seconds := self._talk_over_seconds(queue_item)):
+                # the song before reaches at most halfway into the break
+                airtime = dressed_duration(effects, media.duration)
+                seconds = min(seconds, airtime / 2) if airtime else seconds
+                effects = bed_after_song(effects, seconds, media.duration)
 
         streamdetails = StreamDetails(
             provider=self.instance_id,
@@ -321,6 +332,8 @@ class AIRadioRenderMixin:
         # the caller holds the per-clip lock, so a request that waited behind a failed render
         # of the same clip does not render it again
         self._refuse_unrenderable(queue_item, clip_id)
+        # planned first: a break that starts over the song before it opens without a jingle
+        await self._plan_lead_in(queue_item, clip_id)
         text = str(queue_item.extra_attributes.get(ATTR_RENDERED_TEXT) or "")
         if not text:
             text = await self._generate_script(queue_item, prompt, clip_id)
@@ -389,6 +402,7 @@ class AIRadioRenderMixin:
         ]:
             expired = self._media_cache.pop(expired_id)
             self._post_plans.pop(expired_id, None)
+            self._forget_lead_in(expired_id)
             if _is_clip_copy(expired.path) and expired.path != path:
                 expired_copies.append(expired.path)
         if cached is not None and _is_clip_copy(cached.path) and cached.path != path:
@@ -861,7 +875,7 @@ class AIRadioRenderMixin:
         if onset is None:
             self._post_skipped(next_item.name, reason)
             return None
-        window = onset - VOICE_OVER_RAMP
+        window = self._post_window(queue_item, onset)
         if window < POST_MIN_SECONDS:
             self._post_skipped(
                 next_item.name, f"vocal enters at {onset:.1f}s, too little instrumental intro"
@@ -881,6 +895,26 @@ class AIRadioRenderMixin:
             onset,
         )
         return TailOverlap(duration=round(overlap, 3), next_queue_item_id=next_item.queue_item_id)
+
+    def _post_window(self, queue_item: QueueItem, vocal_onset: float) -> float:
+        """
+        Return the seconds of the next track's intro its host lets a break carry over.
+
+        :param queue_item: The clip that carries over.
+        :param vocal_onset: The second the next track's vocal enters.
+        """
+        effects = self._host_effects(queue_item)
+        window = vocal_onset - coerce_float(effects.get("post_gap_seconds"), POST_TAIL_GAP)
+        # a cap keeps the host from talking over a long intro all the way to the vocal
+        if (longest := coerce_float(effects.get("post_max_seconds"), 0.0)) > 0:
+            window = min(window, longest)
+        return window
+
+    def _host_effects(self, queue_item: QueueItem) -> dict[str, Any]:
+        """Return the effects settings of the host speaking a clip, empty without one."""
+        host = self._hosts.get(str(queue_item.extra_attributes.get(ATTR_HOST_ID) or "")) or {}
+        effects: dict[str, Any] = host.get("effects") or {}
+        return effects
 
     def _mixes_item_boundaries(self, queue_id: str) -> bool:
         """Return whether one item of the queue can be mixed into the next, as far as known."""
@@ -903,7 +937,7 @@ class AIRadioRenderMixin:
         return (
             bool(queue_item.extra_attributes.get(ATTR_ALLOW_POST))
             and vocal_onset is not None
-            and vocal_onset - VOICE_OVER_RAMP >= POST_MIN_SECONDS
+            and self._post_window(queue_item, vocal_onset) >= POST_MIN_SECONDS
             and self._mixes_item_boundaries(queue_item.queue_id)
         )
 
@@ -945,8 +979,19 @@ class AIRadioRenderMixin:
 
     async def _lyric_vocal_onset(self, media_item: Track) -> tuple[float | None, str]:
         """Return the second the vocal enters per synced lyrics, and the reason when unknown."""
-        if (onset := lyric_onset(media_item.metadata.lrc_lyrics)) is not None:
-            return onset, ""
+        return await self._lyric_time(media_item, lyric_onset)
+
+    async def _lyric_time(
+        self, media_item: Track, read: Callable[[str | None], float | None]
+    ) -> tuple[float | None, str]:
+        """
+        Return a second read from a track's synced lyrics, and the reason when there is none.
+
+        :param media_item: The track to look up the lyrics of.
+        :param read: Reads the second from lyrics in LRC format, None when they do not tell.
+        """
+        if (seconds := read(media_item.metadata.lrc_lyrics)) is not None:
+            return seconds, ""
         try:
             # the lookup walks every metadata provider, longer than a clip about to air can wait
             async with asyncio.timeout(POST_LYRICS_TIMEOUT):
@@ -955,8 +1000,8 @@ class AIRadioRenderMixin:
             return None, f"lyrics lookup took longer than {POST_LYRICS_TIMEOUT:.0f}s"
         except MusicAssistantError as err:
             return None, f"lyrics lookup failed ({err})"
-        if (onset := lyric_onset(lrc_lyrics)) is not None:
-            return onset, ""
+        if (seconds := read(lrc_lyrics)) is not None:
+            return seconds, ""
         if lrc_lyrics:
             return None, "synced lyrics have no sung line"
         if plain:

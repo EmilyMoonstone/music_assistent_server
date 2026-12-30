@@ -82,6 +82,8 @@ class AIRadioClipEffectsMixin:
 
         def _wanted_loudness(self, queue_id: str) -> float | None: ...
 
+        def _talks_over(self, queue_item: QueueItem) -> bool: ...
+
         def _post_fits(self, queue_item: QueueItem, vocal_onset: float | None) -> bool: ...
 
         async def _resolve_vocal_onset(self, queue_item: QueueItem) -> tuple[float | None, str]: ...
@@ -201,7 +203,9 @@ class AIRadioClipEffectsMixin:
         if not effects.get("jingles"):
             return []
         mode = _jingle_mode(queue_item, ATTR_JINGLE_BEFORE_MODE)
-        if mode == "never":
+        # a break that starts over the song before it has that song's outro for an opener,
+        # unless its section asks for a jingle every time
+        if mode == "never" or (mode != "always" and self._talks_over(queue_item)):
             return []
         always = mode in ("always", "no_post")
         # news, weather and a show's ends always get theirs, a plain transition only now and

@@ -51,6 +51,7 @@ from .constants import (
 )
 from .hosts import AIRadioHostsMixin
 from .jingles import AIRadioJinglesMixin
+from .lead_in import AIRadioLeadInMixin
 from .media import AIRadioMediaMixin
 from .memory import AIRadioMemoryMixin
 from .models import DJQueueState
@@ -79,6 +80,7 @@ async def setup(
 class AIRadioProvider(
     AIRadioRuntimeMixin,
     AIRadioRenderMixin,
+    AIRadioLeadInMixin,
     AIRadioClipEffectsMixin,
     AIRadioJinglesMixin,
     AIRadioMemoryMixin,

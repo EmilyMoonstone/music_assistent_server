@@ -215,8 +215,9 @@ class AIRadioStorageMixin:
             if max_chars > 0:
                 normalized["constraints"] = {"max_chars": max_chars}
             # only stored when on, like the constraints: a missing key reads as off everywhere
-            if section.get("allow_post"):
-                normalized["allow_post"] = True
+            for key in ("allow_post", "allow_talk_over"):
+                if section.get(key):
+                    normalized[key] = True
             # only stored when set, like the constraints: a missing key reads as auto
             for key in ("jingle_before", "jingle_after"):
                 mode = str(section.get(key) or DEFAULT_JINGLE_SLOT_MODE).strip().lower()
