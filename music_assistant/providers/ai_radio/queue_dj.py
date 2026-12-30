@@ -61,6 +61,7 @@ class AIRadioQueueDJMixin:
         _stations: dict[str, dict[str, Any]]
         _dj_queues: dict[str, DJQueueState]
         _armed_show_queues: dict[str, str]
+        _ordering_queues: set[str]
         _sections: dict[str, dict[str, Any]]
         _dj_file: Path
         _dj_lock: asyncio.Lock
@@ -69,6 +70,8 @@ class AIRadioQueueDJMixin:
         def _station_id_from_source_uri(self, uri: str | None) -> str | None: ...
 
         def _render_ahead(self, queue_id: str) -> None: ...
+
+        async def _order_show(self, queue_id: str, start_index: int, station_id: str) -> None: ...
 
     async def set_queue_dj(self, queue_id: str, host_id: str | None) -> dict[str, dict[str, str]]:
         """
@@ -117,6 +120,8 @@ class AIRadioQueueDJMixin:
         """
         if (station_id := self._queue_show_station(queue_id)) is None:
             return
+        # the songs are in place before the host plans what to say between them
+        await self._order_show(queue_id, start_index, station_id)
         previous = self._dj_queues.get(queue_id)
         if previous is not None and not previous.station_id:
             # a host picked by hand keeps the queue
@@ -371,6 +376,9 @@ class AIRadioQueueDJMixin:
     async def _on_dj_queue_event(self, event: MassEvent) -> None:
         """Handle queue and player events for the queues that run a DJ."""
         queue_id = str(event.object_id or "")
+        if queue_id in self._ordering_queues and event.event != EventType.PLAYER_REMOVED:
+            # the show start that waits for its running order arms and plans by itself
+            return
         if event.event == EventType.PLAYER_REMOVED:
             # the event names the player, while the records go by the queue it had
             player_id_for = self.mass.player_queues.player_id_for

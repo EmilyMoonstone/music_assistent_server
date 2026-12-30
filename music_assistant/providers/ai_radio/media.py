@@ -17,7 +17,8 @@ from music_assistant_models.media_items import (
     UniqueList,
 )
 
-from .constants import FALLBACK_TRACK_SECONDS
+from .constants import DEFAULT_AI_ORDER_MAX_TRACKS, FALLBACK_TRACK_SECONDS, TRACK_ORDER_AI
+from .helpers import coerce_int
 
 if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
@@ -148,6 +149,13 @@ class AIRadioMediaMixin:
 
     async def _snapshot_show_tracks(self, station: dict[str, Any]) -> list[Track]:
         """Build a fresh, shuffled and duration-capped tracklist from the source playlist."""
+        source_tracks = self._apply_duration_cap(
+            await self._draw_show_tracks(station), float(station.get("max_duration_minutes") or 0.0)
+        )
+        return [track["media_item"] for track in source_tracks]
+
+    async def _draw_show_tracks(self, station: dict[str, Any]) -> list[dict[str, Any]]:
+        """Draw the songs a show picks from out of the source playlist, not yet cut in length."""
         source_tracks, _playlist_name = await self._fetch_source_tracks(station)
         # dropped before the duration cap, or a short show could be capped to tracks
         # that the queue then refuses to play
@@ -158,10 +166,10 @@ class AIRadioMediaMixin:
         ]
         if station.get("shuffle_source_tracks", True):
             source_tracks = random.sample(source_tracks, len(source_tracks))
-        source_tracks = self._apply_duration_cap(
-            source_tracks, float(station.get("max_duration_minutes") or 0.0)
-        )
-        return [track["media_item"] for track in source_tracks]
+        if station.get("track_order") == TRACK_ORDER_AI:
+            max_tracks = coerce_int(station.get("ai_order_max_tracks"), DEFAULT_AI_ORDER_MAX_TRACKS)
+            source_tracks = source_tracks[:max_tracks]
+        return source_tracks
 
     def _apply_duration_cap(
         self, tracks: list[dict[str, Any]], max_minutes: float

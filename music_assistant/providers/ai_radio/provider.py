@@ -53,6 +53,7 @@ from .memory import AIRadioMemoryMixin
 from .models import DJQueueState
 from .queue_dj import AIRadioQueueDJMixin
 from .rendering import AIRadioRenderMixin
+from .running_order import AIRadioRunningOrderMixin
 from .runtime import AIRadioRuntimeMixin
 from .storage import AIRadioStorageMixin
 
@@ -77,6 +78,7 @@ class AIRadioProvider(
     AIRadioRenderMixin,
     AIRadioMemoryMixin,
     AIRadioHostsMixin,
+    AIRadioRunningOrderMixin,
     AIRadioQueueDJMixin,
     AIRadioStorageMixin,
     AIRadioMediaMixin,
@@ -111,6 +113,10 @@ class AIRadioProvider(
         # final and, on detach, lets a replay of the ended queue re-arm cleanly
         self._armed_show_queues: dict[str, str] = {}
         self._show_library_ids: dict[str, str] = {}
+        # station_id -> when a wish for the show's next start was set, and the wish
+        self._listener_wishes: dict[str, tuple[float, str]] = {}
+        # queues whose show start waits for the AI to order the songs
+        self._ordering_queues: set[str] = set()
         self._storage_dir = Path(self.mass.storage_path) / "ai_radio" / self.instance_id
         self._stations_file = self._storage_dir / "stations.json"
         self._sections_file = self._storage_dir / "sections.json"
@@ -154,6 +160,7 @@ class AIRadioProvider(
             ("ai_radio/stations/delete", self.delete_station),
             ("ai_radio/stations/validate", self.validate_station),
             ("ai_radio/stations/template", self.station_template),
+            ("ai_radio/stations/wish", self.set_listener_wish),
             ("ai_radio/sections/list", self.list_sections),
             ("ai_radio/sections/get", self.get_section),
             ("ai_radio/sections/save", self.save_section),
@@ -182,7 +189,8 @@ class AIRadioProvider(
         for command, handler in api_handlers:
             # the queue DJ menu is queue state, not provider config: a client allowed to
             # arm it must also be allowed to read back what is armed
-            if command.startswith("ai_radio/queue_dj/"):
+            # and a wish for a show belongs to playing it
+            if command.startswith("ai_radio/queue_dj/") or command == "ai_radio/stations/wish":
                 required_scope = Scope.QUEUES_CONTROL
             elif command in playback_scopes:
                 required_scope = playback_scopes[command]

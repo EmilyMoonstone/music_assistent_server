@@ -757,3 +757,4 @@ async def test_stations_are_played_by_everyone_and_edited_by_admins() -> None:
         "ai_radio/memory/clear",
     ):
         assert scopes[command] == Scope.CONFIG_PROVIDERS_WRITE
+    assert scopes["ai_radio/stations/wish"] == Scope.QUEUES_CONTROL

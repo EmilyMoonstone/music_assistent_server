@@ -11,6 +11,7 @@ from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from music_assistant_models.enums import EventType, MediaType, PlaybackState
@@ -39,6 +40,7 @@ from music_assistant.providers.ai_radio.constants import (
 from music_assistant.providers.ai_radio.media import AIRadioMediaMixin
 from music_assistant.providers.ai_radio.models import PlannedSection
 from music_assistant.providers.ai_radio.queue_dj import AIRadioQueueDJMixin
+from music_assistant.providers.ai_radio.running_order import AIRadioRunningOrderMixin
 from music_assistant.providers.ai_radio.runtime import AIRadioRuntimeMixin
 from music_assistant.providers.ai_radio.storage import AIRadioStorageMixin
 from tests.common import UnlinkedQueueIds, bind_queue_id, use_queue_id_binding
@@ -201,7 +203,11 @@ class StubConfig:
 
 
 class DummyQueueDJ(
-    ProviderEventRecorder, AIRadioQueueDJMixin, AIRadioStorageMixin, AIRadioMediaMixin
+    ProviderEventRecorder,
+    AIRadioRunningOrderMixin,
+    AIRadioQueueDJMixin,
+    AIRadioStorageMixin,
+    AIRadioMediaMixin,
 ):
     """Minimal harness for queue DJ state tests."""
 
@@ -217,6 +223,8 @@ class DummyQueueDJ(
         self._sections: dict[str, dict[str, Any]] = {}
         self._armed_show_queues: dict[str, str] = {}
         self._show_library_ids: dict[str, str] = {}
+        self._listener_wishes: dict[str, tuple[float, str]] = {}
+        self._ordering_queues: set[str] = set()
         self._dj_queues: dict[str, Any] = {}
         self._dj_file = tmp_path / "queue_dj.json"
         self._dj_lock = asyncio.Lock()
@@ -264,6 +272,7 @@ def _fake_queue_with_sources(dj: DummyQueueDJ, queue_id: str, source_uris: list[
 class ReplanQueueDJ(
     ProviderEventRecorder,
     AIRadioRuntimeMixin,
+    AIRadioRunningOrderMixin,
     AIRadioQueueDJMixin,
     AIRadioStorageMixin,
     AIRadioMediaMixin,
@@ -288,6 +297,8 @@ class ReplanQueueDJ(
         self._stations: dict[str, dict[str, Any]] = {}
         self._armed_show_queues: dict[str, str] = {}
         self._show_library_ids: dict[str, str] = {}
+        self._listener_wishes: dict[str, tuple[float, str]] = {}
+        self._ordering_queues: set[str] = set()
         self._dj_queues: dict[str, Any] = {}
         self._dj_file = tmp_path / "queue_dj.json"
         self._dj_lock = asyncio.Lock()
@@ -2634,6 +2645,26 @@ async def test_a_show_replacing_another_keeps_its_opening(tmp_path: Path) -> Non
 
     assert _layout(dj) == _show_layout(tracks)
     assert dj._dj_queues["queue-1"].station_id == "morning_show"
+
+
+async def test_the_songs_are_in_order_before_the_host_plans_the_opening(tmp_path: Path) -> None:
+    """The host announces the running order the AI picked, also when the queue events come first."""
+    tracks = [_track(index) for index in range(3)]
+    dj = _make_show_dj(tmp_path, list(tracks))
+    dj._stations["morning_show"]["track_order"] = "ai"
+    reordered = [tracks[2], tracks[0], tracks[1]]
+
+    async def _reorder(queue_id: str, *_args: Any) -> None:
+        dj.player_queues.update_items(queue_id, list(reordered))
+        await dj._on_dj_queue_event(MassEvent(EventType.QUEUE_ITEMS_UPDATED, queue_id))
+        assert not dj._dj_queues
+
+    dj._replace_show_songs = AsyncMock(side_effect=_reorder)  # type: ignore[method-assign]
+
+    await dj.on_queue_start("queue-1", 0)
+
+    assert _layout(dj) == _show_layout(reordered)
+    assert not dj._ordering_queues
 
 
 async def test_a_regular_pass_after_the_opening_changes_nothing(tmp_path: Path) -> None:

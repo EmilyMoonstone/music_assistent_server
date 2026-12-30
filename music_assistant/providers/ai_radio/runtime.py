@@ -924,20 +924,21 @@ class AIRadioRuntimeMixin:
             f"Task: Write one concise spoken radio section.\n\n{prompt}\n\nReturn plain text only."
         )
         query = "\n\n".join(query_parts)
+        self.logger.debug("AI query prepared: web_mode=%s", web_mode)
+        return await self._ask_ai(query, timeout=AI_QUERY_TIMEOUT_SECONDS)
+
+    async def _ask_ai(self, query: str, timeout: float) -> str:
+        """
+        Send a query to the configured AI engine and return its answer.
+
+        :param query: The full query text.
+        :param timeout: How many seconds the engine gets to answer.
+        """
         engine = await self._get_ai_engine()
-        self.logger.debug(
-            "AI query prepared: engine=%s web_mode=%s query_chars=%d",
-            engine.uid,
-            web_mode,
-            len(query),
-        )
-        response = await self.mass.ai.query_text_engine(
-            query, timeout=AI_QUERY_TIMEOUT_SECONDS, engine=engine
-        )
+        self.logger.debug("AI query sent: engine=%s query_chars=%d", engine.uid, len(query))
+        response = await self.mass.ai.query_text_engine(query, timeout=timeout, engine=engine)
         if not response or not str(response).strip():
-            raise MusicAssistantError(
-                f"AI engine '{engine.uid}' returned an empty response for section text"
-            )
+            raise MusicAssistantError(f"AI engine '{engine.uid}' returned an empty response")
         text = str(response).strip()
         self.logger.debug(
             "AI query response received: engine=%s chars=%d",
