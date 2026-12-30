@@ -130,7 +130,7 @@ class _CachedClipMedia:
 
 
 @dataclass(slots=True)
-class _ClipAudio:
+class ClipAudio:
     """What get_audio_stream needs to serve a levelled clip, carried on StreamDetails.data."""
 
     path: str
@@ -266,7 +266,7 @@ class AIRadioRenderMixin:
             # core mirrors what ffmpeg reports onto this object, so it gets a copy of the
             # constant rather than a handle on the one every clip shares
             streamdetails.decoded_audio_format = replace(TTS_CLIP_PCM_FORMAT)
-            streamdetails.data = _ClipAudio(
+            streamdetails.data = ClipAudio(
                 media.path,
                 media.audio_format,
                 gain_db,
@@ -285,12 +285,12 @@ class AIRadioRenderMixin:
         :param streamdetails: The StreamDetails previously returned by get_stream_details.
         :param seek_position: Ignored, a spoken clip cannot be seeked.
         """
-        clip = cast("_ClipAudio", streamdetails.data)
+        clip = cast("ClipAudio", streamdetails.data)
         async for chunk in get_ffmpeg_stream(
             audio_input=clip.path,
             input_format=clip.input_format,
             output_format=TTS_CLIP_PCM_FORMAT,
-            filter_params=_clip_filters(clip),
+            filter_params=clip_filters(clip),
             verify_ssl=clip.verify_ssl,
         ):
             yield chunk
@@ -509,7 +509,9 @@ class AIRadioRenderMixin:
     async def _generate_script(self, queue_item: QueueItem, prompt: str, clip_id: str) -> str:
         """Resolve the deferred placeholders and generate the spoken script."""
         attributes = queue_item.extra_attributes
-        deferred = await self._resolve_deferred_placeholders(prompt, queue_item)
+        deferred = await self._resolve_deferred_placeholders(
+            prompt, self._seconds_until_airtime(queue_item)
+        )
         empty_weather_tokens = [
             token
             for token in WEATHER_PLACEHOLDER_TOKENS
@@ -580,16 +582,21 @@ class AIRadioRenderMixin:
         return text
 
     async def _resolve_deferred_placeholders(
-        self, prompt: str, queue_item: QueueItem
+        self, prompt: str, seconds_until_airtime: float
     ) -> dict[str, str]:
-        """Return freshly resolved values for the placeholders deferred until airtime."""
+        """
+        Return freshly resolved values for the placeholders deferred until airtime.
+
+        :param prompt: The prompt that may hold them.
+        :param seconds_until_airtime: How long until the break airs, 0 when it is due now.
+        """
         values = dict.fromkeys(DEFERRED_PLACEHOLDERS, "")
         # a clip renders a song or more before it airs, so it names the time it is due to air
         now = self._configured_now()
         # added in UTC, so a wait across a clock change counts real seconds, not wall clock ones
-        airtime = (
-            now.astimezone(UTC) + timedelta(seconds=self._seconds_until_airtime(queue_item))
-        ).astimezone(now.tzinfo)
+        airtime = (now.astimezone(UTC) + timedelta(seconds=seconds_until_airtime)).astimezone(
+            now.tzinfo
+        )
         values["<timestamp>"] = format_ai_radio_timestamp(airtime)
         # weather is the only deferred placeholder that costs a network round-trip, so it is
         # only fetched when the prompt actually references it
@@ -1076,7 +1083,7 @@ class AIRadioRenderMixin:
         self._note_into_song(queue_item, reason=reason)
 
 
-def _clip_filters(clip: _ClipAudio) -> list[str | ComplexFilter]:
+def clip_filters(clip: ClipAudio) -> list[str | ComplexFilter]:
     """Return the filters that level a spoken clip and dress it with its effects."""
     filters: list[str | ComplexFilter] = []
     if clip.gain_db is not None:

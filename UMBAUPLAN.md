@@ -72,10 +72,11 @@ Keine Funktion muss technisch wegfallen.
 
 ## Stand
 
-Zweig `feature/mika-radio-2027`. Fertig sind die Schritte 1 bis 7 und das Sendeprotokoll
-(`ai_radio/breaks/log`).
+Zweig `feature/mika-radio-2027`. Der Server-Teil ist fertig umgezogen: Schritte 1 bis 7, das
+Sendeprotokoll (`ai_radio/breaks/log`) und das Probehören (`ai_radio/hosts/probe`).
 
-Nächster Schritt: das Probehören (Vorlage: Commit ca5782c28).
+Nächste Schritte: die gespeicherten Daten prüfen, sobald `ma-token.txt` da ist, und die eigene
+Oberfläche umbauen.
 
 Für die Oberfläche: Das Protokoll kennt neue Gründe, die noch keinen Text haben:
 `player_does_not_mix`, `load_timeout`, `load_failed`, `next_not_a_track` und bei ausgelassenen

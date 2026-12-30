@@ -56,6 +56,7 @@ from .lead_in import AIRadioLeadInMixin
 from .media import AIRadioMediaMixin
 from .memory import AIRadioMemoryMixin
 from .models import DJQueueState
+from .probe import AIRadioProbeMixin
 from .queue_dj import AIRadioQueueDJMixin
 from .rendering import AIRadioRenderMixin
 from .running_order import AIRadioRunningOrderMixin
@@ -85,6 +86,7 @@ class AIRadioProvider(
     AIRadioBreakLogMixin,
     AIRadioClipEffectsMixin,
     AIRadioJinglesMixin,
+    AIRadioProbeMixin,
     AIRadioMemoryMixin,
     AIRadioHostsMixin,
     AIRadioRunningOrderMixin,
@@ -182,6 +184,7 @@ class AIRadioProvider(
             ("ai_radio/hosts/delete", self.delete_host),
             ("ai_radio/hosts/template", self.host_template),
             ("ai_radio/hosts/presets/list", self.list_host_presets),
+            ("ai_radio/hosts/probe", self.probe_segment),
             ("ai_radio/jingles/browse", self.browse_jingles),
             ("ai_radio/jingles/preview", self.preview_jingle),
             ("ai_radio/jingles/inspect", self.inspect_jingle),

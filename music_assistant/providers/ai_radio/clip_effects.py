@@ -113,24 +113,48 @@ class AIRadioClipEffectsMixin:
         host = self._hosts.get(str(attributes.get(ATTR_HOST_ID) or "")) or {}
         if not has_effects(host):
             return None
-        effects = host["effects"]
-        # the jingle was picked together with the script, so a replay airs the same one
-        jingle_path = resolve_source(str(attributes.get(ATTR_JINGLE) or ""))
-        after_path = resolve_source(str(attributes.get(ATTR_JINGLE_AFTER) or ""))
+        # the jingles were picked together with the script, so a replay airs the same ones
+        return await self._measured_effects(
+            host["effects"],
+            str(attributes.get(ATTR_JINGLE) or ""),
+            str(attributes.get(ATTR_JINGLE_AFTER) or ""),
+            queue_item.queue_id,
+            voice_loudness,
+        )
+
+    async def _measured_effects(
+        self,
+        effects: dict[str, Any],
+        jingle: str,
+        jingle_after: str,
+        queue_id: str,
+        voice_loudness: float | None,
+    ) -> ClipEffects | None:
+        """
+        Return the given jingles and a host's bed, levelled against the voice.
+
+        :param effects: The normalized effects of the host.
+        :param jingle: The source of the opening jingle, empty for none.
+        :param jingle_after: The source of the closing jingle, empty for none.
+        :param queue_id: The queue the break plays in.
+        :param voice_loudness: The level of the voice in LUFS, None when unknown.
+        """
+        jingle_path = resolve_source(jingle)
+        after_path = resolve_source(jingle_after)
         bed_path = resolve_source(str(effects.get("music_bed") or ""))
         if not jingle_path and not after_path and not bed_path:
             return None
         # the sounds sit relative to the voice, so they follow whatever level it airs at
-        reference = self._wanted_loudness(queue_item.queue_id)
+        reference = self._wanted_loudness(queue_id)
         if reference is None:
             reference = voice_loudness if voice_loudness is not None else DEFAULT_EFFECT_LOUDNESS
         bed_level = coerce_float(effects.get("music_bed_level"), DEFAULT_MUSIC_BED_LEVEL)
-        jingle = await self._effect_sound(jingle_path, reference) if jingle_path else None
+        opener = await self._effect_sound(jingle_path, reference) if jingle_path else None
         bed = await self._effect_sound(bed_path, reference + bed_level) if bed_path else None
-        after = await self._effect_sound(after_path, reference) if after_path else None
-        if jingle is None and bed is None and after is None:
+        closer = await self._effect_sound(after_path, reference) if after_path else None
+        if opener is None and bed is None and closer is None:
             return None
-        return ClipEffects(jingle=jingle, bed=bed, after=after)
+        return ClipEffects(jingle=opener, bed=bed, after=closer)
 
     async def _plan_jingles(
         self, queue_item: QueueItem, host_id: str, news: bool, prompt: str

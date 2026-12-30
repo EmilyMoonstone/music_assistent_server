@@ -755,9 +755,11 @@ async def test_stations_are_played_by_everyone_and_edited_by_admins() -> None:
         "ai_radio/hosts/save",
         "ai_radio/hosts/delete",
         "ai_radio/memory/clear",
+        "ai_radio/hosts/probe",
     ):
         assert scopes[command] == Scope.CONFIG_PROVIDERS_WRITE
     assert scopes["ai_radio/stations/wish"] == Scope.QUEUES_CONTROL
+    assert scopes["ai_radio/breaks/log"] == Scope.QUEUES_READ
 
 
 @pytest.mark.asyncio

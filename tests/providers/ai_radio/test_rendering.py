@@ -1173,9 +1173,7 @@ async def test_resolve_deferred_placeholders_skips_weather_without_token() -> No
     renderer = DummyRenderer()
     _attach_queue(renderer, [])
 
-    values = await renderer._resolve_deferred_placeholders(
-        "Just plain text, no tokens.", _clip_item("sess_001")
-    )
+    values = await renderer._resolve_deferred_placeholders("Just plain text, no tokens.", 0)
 
     assert renderer.weather_calls == 0
     assert values["<weather_hourly>"] == ""
@@ -1187,9 +1185,7 @@ async def test_resolve_deferred_placeholders_timestamp_spells_out_weekday() -> N
     renderer = DummyRenderer()
     _attach_queue(renderer, [])
 
-    values = await renderer._resolve_deferred_placeholders(
-        "Just plain text, no tokens.", _clip_item("sess_001")
-    )
+    values = await renderer._resolve_deferred_placeholders("Just plain text, no tokens.", 0)
 
     assert "Thursday" in values["<timestamp>"]
     assert "July" in values["<timestamp>"]
