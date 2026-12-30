@@ -12,9 +12,11 @@ from music_assistant_models.errors import (
     RateLimited,
     ResourceBusyError,
     ResourceTemporarilyUnavailable,
+    UnsupportedFeaturedException,
 )
 
 from music_assistant.helpers.throttle_retry import MAX_RETRY_AFTER
+from music_assistant.models.plugin import AIAttachment
 
 from .common import Clock, create_text_plugin, set_up_controller
 
@@ -50,6 +52,34 @@ async def test_a_given_engine_replies(mass_minimal: MusicAssistant) -> None:
     await controller.query_text_engine("the prompt", timeout=5, engine=bravo)
 
     plugin.ai_query.assert_awaited_once_with("the prompt", engine_id="bravo")
+
+
+async def test_attachments_reach_the_engine(mass_minimal: MusicAssistant) -> None:
+    """Files go to the engine next to the prompt."""
+    plugin = create_text_plugin("alpha")
+    controller = await set_up_controller(mass_minimal, plugin)
+    files = [AIAttachment(path="/media/jingle.mp3")]
+
+    await controller.query_text_engine("the prompt", timeout=5, attachments=files)
+
+    plugin.ai_query.assert_awaited_once_with("the prompt", engine_id="alpha", attachments=files)
+
+
+async def test_refused_attachments_are_told_and_no_error(mass_minimal: MusicAssistant) -> None:
+    """An engine that takes no files says so to the caller, and stays open for plain prompts."""
+    plugin = create_text_plugin("alpha")
+    controller = await set_up_controller(mass_minimal, plugin)
+    plugin.ai_query.side_effect = UnsupportedFeaturedException("no files here")
+
+    for _ in range(3):
+        with pytest.raises(UnsupportedFeaturedException, match="no files here"):
+            await controller.query_text_engine(
+                "the prompt", timeout=5, attachments=[AIAttachment(path="/media/jingle.mp3")]
+            )
+
+    plugin.ai_query.side_effect = None
+    plugin.ai_query.return_value = "the reply"
+    assert await controller.query_text_engine("the prompt", timeout=5) == "the reply"
 
 
 async def test_no_engine(mass_minimal: MusicAssistant) -> None:

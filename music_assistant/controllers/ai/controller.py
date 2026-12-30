@@ -7,7 +7,11 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Final
 
 from music_assistant_models.auth import Scope
-from music_assistant_models.errors import InvalidDataError, ResourceTemporarilyUnavailable
+from music_assistant_models.errors import (
+    InvalidDataError,
+    ResourceTemporarilyUnavailable,
+    UnsupportedFeaturedException,
+)
 
 from music_assistant.constants import CONF_AI
 from music_assistant.helpers.api import api_command
@@ -31,11 +35,13 @@ from .helpers import (
 from .search import AISearch, AISearchInfo, AISearchSuggestion
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from music_assistant_models.config_entries import ConfigEntry, CoreConfig
     from music_assistant_models.enums import MediaType
 
     from music_assistant.mass import MusicAssistant
-    from music_assistant.models.plugin import AIEngine
+    from music_assistant.models.plugin import AIAttachment, AIEngine
 
 # per engine
 MAX_TEXT_ENGINE_CALLS_PER_MINUTE: Final[int] = 10
@@ -117,6 +123,7 @@ class AIController(CoreController):
         timeout: float,
         engine: AIEngine | None = None,
         background: bool = False,
+        attachments: Sequence[AIAttachment] | None = None,
     ) -> str:
         """
         Return the reply of a text engine to a prompt.
@@ -126,6 +133,8 @@ class AIController(CoreController):
         :param engine: The engine to ask, None for the default text engine.
         :param background: Whether no person waits for the reply. Such a call waits for its turn
             when the engine was called too often in the last minute, on top of the timeout.
+        :param attachments: Files for the engine to take in next to the prompt.
+        :raises UnsupportedFeaturedException: When the engine cannot take the attachments.
         :raises ActionUnavailable: When no engine is given and there is no default text engine,
             or when the engine is gone by the time a background call gets its turn.
         :raises ResourceBusyError: When the engine is not called, because it keeps failing
@@ -152,13 +161,22 @@ class AIController(CoreController):
         deadline = asyncio.timeout(timeout)
         try:
             async with deadline:
-                reply = await engine.provider.ai_query(prompt, engine_id=engine.id)
+                if attachments:
+                    reply = await engine.provider.ai_query(
+                        prompt, engine_id=engine.id, attachments=attachments
+                    )
+                else:
+                    # left out, so a plugin that predates attachments answers plain prompts
+                    reply = await engine.provider.ai_query(prompt, engine_id=engine.id)
         # the engine is a plugin, it can fail in any way
         except (Exception, asyncio.CancelledError) as err:
             # an engine that loses its connection can cancel the reply it waits for, which is no
             # cancellation of the caller
             task = asyncio.current_task()
             if isinstance(err, asyncio.CancelledError) and (task is None or task.cancelling()):
+                raise
+            if attachments and isinstance(err, UnsupportedFeaturedException):
+                # about the files alone: the engine works, and the caller has to know why
                 raise
             # the error of an engine can hold the prompt or the reply, so neither its text nor
             # the error itself (as the cause) may leave this method

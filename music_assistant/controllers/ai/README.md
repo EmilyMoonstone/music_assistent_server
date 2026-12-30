@@ -22,6 +22,8 @@ An engine comes from a plugin, such as the Home Assistant plugin with an AI task
 - **A back off** for an engine that keeps failing. A first error can be a hiccup, so the engine can be called again right away and a second attempt of a feature reaches it. From the second error in a row the engine is not called for 60 seconds after each error, until it replies again. An engine that asks for a wait gets it on its first error too: at least 60 seconds and at most a day. A dropped connection to the engine counts as an error. A passed deadline counts as neither an error nor a reply, as a slow reply says nothing about the next one. The same holds for a request the engine refuses and for a reply that can not be used (an `InvalidDataError`): the engine works, so the next request can do well.
 - **No content in logs or errors.** A prompt can hold what a user typed, and the error text of an engine can quote its reply. Only the uid of the engine and the class name of the error are logged, and the error a caller gets carries no text of the engine.
 
+A caller can hand files along with a prompt (`attachments`), such as a sound to listen to. An engine that can not take them refuses with an `UnsupportedFeaturedException`. That one reaches the caller as it is and is no error of the engine.
+
 What happens when there is no room depends on who waits:
 
 | | A person waits | Background call |

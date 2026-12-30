@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import os
 import secrets
 from functools import partial
@@ -63,6 +64,7 @@ from music_assistant.helpers.tts import TTSLanguageNotSupportedError, match_tts_
 from music_assistant.helpers.util import lock, try_parse_int
 from music_assistant.models.plugin import (
     STT_SAMPLE_RATE,
+    AIAttachment,
     AIEngine,
     ImageEngine,
     PluginProvider,
@@ -88,11 +90,15 @@ from .helpers import (
     ControlCapabilities,
     get_control_name,
     is_entity_id,
+    is_safe_attachment_path,
+    media_source_id,
     pick_stt_language,
+    remove_staged_attachments,
+    stage_attachment,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from aiohttp import ClientResponse, ClientSession
     from hass_client.models import (
@@ -762,22 +768,37 @@ class HomeAssistantProvider(PluginProvider):
             raise MusicAssistantError(f"STT engine '{entity_id}' could not transcribe the audio")
         return str(result.get("text") or "").strip()
 
-    async def ai_query(self, query: str, engine_id: str | None = None) -> str:
+    async def ai_query(
+        self,
+        query: str,
+        engine_id: str | None = None,
+        attachments: Sequence[AIAttachment] | None = None,
+    ) -> str:
         """Handle an AI query via Home Assistant's ai_task service."""
         entity_id = engine_id or next((engine.id for engine in self._ai_engines), None)
         if entity_id is None:
             raise UnsupportedFeaturedException("AI Task entity is not available")
-        result = await self.hass.send_command(
-            "call_service",
-            domain="ai_task",
-            service="generate_data",
-            service_data={
-                "task_name": "music_assistant",
-                "instructions": query,
-                "entity_id": entity_id,
-            },
-            return_response=True,
-        )
+        service_data: dict[str, Any] = {
+            "task_name": "music_assistant",
+            "instructions": query,
+            "entity_id": entity_id,
+        }
+        staged: list[str] = []
+        try:
+            if attachments:
+                service_data["attachments"] = [
+                    await _ai_task_attachment(item, staged) for item in attachments
+                ]
+            result = await self.hass.send_command(
+                "call_service",
+                domain="ai_task",
+                service="generate_data",
+                service_data=service_data,
+                return_response=True,
+            )
+        finally:
+            if staged:
+                await asyncio.to_thread(remove_staged_attachments, staged)
         response = result.get("response", {}) if isinstance(result, dict) else {}
         data = response.get("data") if isinstance(response, dict) else None
         if not data:
@@ -1561,4 +1582,35 @@ def _decompress_state(entity_id: str, compressed_state: CompressedState) -> Stat
         "last_changed": iso_from_utc_timestamp(last_changed) if last_changed else "",
         "last_updated": iso_from_utc_timestamp(last_updated) if last_updated else "",
         "context": context,
+    }
+
+
+async def _ai_task_attachment(attachment: AIAttachment, staged: list[str]) -> dict[str, str]:
+    """
+    Return an attachment as Home Assistant's ai_task takes it: a media source item.
+
+    Home Assistant reads the file itself, so it has to be one it can reach, a file in the
+    media folder it shares with Music Assistant. A file whose name its AI integrations
+    cannot pass on is handed over as a copy, recorded in staged for removal afterwards.
+    """
+    path = attachment.path
+    if media_source_id(path) is None:
+        msg = (
+            f"Home Assistant cannot read {path}: only files in the shared media "
+            "folder can be handed to an AI Task"
+        )
+        raise UnsupportedFeaturedException(msg)
+    if not is_safe_attachment_path(path):
+        try:
+            path = await asyncio.to_thread(stage_attachment, path)
+        except OSError as err:
+            msg = f"Could not copy {attachment.path} to a name Home Assistant can pass on: {err}"
+            raise MusicAssistantError(msg) from err
+        staged.append(path)
+    content_id = media_source_id(path)
+    assert content_id is not None  # a copy is made inside the media folder
+    mime_type = attachment.mime_type or mimetypes.guess_type(attachment.path)[0]
+    return {
+        "media_content_id": content_id,
+        "media_content_type": mime_type or "application/octet-stream",
     }
