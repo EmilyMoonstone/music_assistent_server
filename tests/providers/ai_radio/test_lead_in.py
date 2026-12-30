@@ -14,6 +14,7 @@ from music_assistant_models.streamdetails import StreamDetails
 
 from music_assistant.helpers.dsp import ComplexFilter
 from music_assistant.models.plugin import LeadIn
+from music_assistant.providers.ai_radio.break_log import AIRadioBreakLogMixin, BreakReason
 from music_assistant.providers.ai_radio.constants import (
     ATTR_ALLOW_TALK_OVER,
     ATTR_HOST_ID,
@@ -39,7 +40,7 @@ _VOCAL_END = 180.0
 _TALK_OVER = _SONG_SECONDS - _VOCAL_END - POST_TAIL_GAP
 
 
-class LeadInPlanner(AIRadioLeadInMixin):
+class LeadInPlanner(AIRadioLeadInMixin, AIRadioBreakLogMixin):
     """Minimal harness around one queue, with the lyrics and the crossfade settings stubbed."""
 
     def __init__(self, order: list[QueueItem], effects: dict[str, Any]) -> None:
@@ -84,9 +85,9 @@ class LeadInPlanner(AIRadioLeadInMixin):
 
     async def _lyric_time(
         self, media_item: Track, read: Callable[[str | None], float | None]
-    ) -> tuple[float | None, str]:
+    ) -> tuple[float | None, BreakReason]:
         self.lookups += 1
-        return self.vocal_end, "" if self.vocal_end is not None else "no lyrics found"
+        return self.vocal_end, BreakReason("no_lyrics", "no lyrics found")
 
 
 def _break_item(*, allow: bool = True) -> QueueItem:
@@ -305,6 +306,47 @@ async def test_the_hosts_crossfade_never_reaches_into_the_singing(
         assert lead_in is None
     else:
         assert lead_in == LeadIn(seconds=pytest.approx(seconds))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("allow", "vocal_end", "expected"),
+    [
+        pytest.param(
+            True, _VOCAL_END, {"kind": "talk_over", "seconds": round(_TALK_OVER, 1)}, id="talk-over"
+        ),
+        pytest.param(False, None, {"kind": "crossfade", "seconds": 5.0}, id="crossfade"),
+        pytest.param(
+            False, 199.5, {"kind": "cut", "reason": {"code": "singing_to_end"}}, id="left out"
+        ),
+    ],
+)
+async def test_the_log_tells_how_the_break_met_the_song_before_it(
+    allow: bool, vocal_end: float | None, expected: dict[str, Any]
+) -> None:
+    """The transition is logged with its length, or with the reason it was left out."""
+    planner, clip = _planner(allow=allow, lead_in="crossfade", lead_in_seconds=5)
+    planner.vocal_end = vocal_end
+
+    await planner._plan_lead_in(clip, _CLIP_ID)
+    planner._note_break_due(clip, "Good evening.")
+
+    [entry] = await planner.get_break_log()
+    assert entry["from_song"] == expected
+
+
+async def test_the_log_tells_why_a_break_did_not_talk_over() -> None:
+    """A reason comes as a code with the second it is about."""
+    planner, clip = _planner()
+    planner.vocal_end = 198.52
+
+    await planner._plan_lead_in(clip, _CLIP_ID)
+    planner._note_break_due(clip, "Good evening.")
+
+    [entry] = await planner.get_break_log()
+    assert entry["from_song"] == {
+        "kind": "cut",
+        "reason": {"code": "little_outro", "seconds": 198.5},
+    }
 
 
 def _sound(path: str, seconds: float) -> EffectSound:

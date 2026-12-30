@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 
     from music_assistant.mass import MusicAssistant
 
+    from .break_log import BreakReason
+
 
 @dataclass(slots=True)
 class JinglePlan:
@@ -86,7 +88,9 @@ class AIRadioClipEffectsMixin:
 
         def _post_fits(self, queue_item: QueueItem, vocal_onset: float | None) -> bool: ...
 
-        async def _resolve_vocal_onset(self, queue_item: QueueItem) -> tuple[float | None, str]: ...
+        async def _resolve_vocal_onset(
+            self, queue_item: QueueItem
+        ) -> tuple[float | None, BreakReason]: ...
 
         async def _measure_loudness(
             self,

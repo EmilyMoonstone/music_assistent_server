@@ -48,6 +48,7 @@ from music_assistant.helpers.tts import (
     resolve_tts_stream_path,
 )
 
+from .break_log import PLAYER_DOES_NOT_MIX, BreakReason
 from .clip_effects import has_effects
 from .constants import (
     ATTR_ALLOW_POST,
@@ -108,6 +109,9 @@ if TYPE_CHECKING:
 
     from .clip_effects import JinglePlan
     from .models import DJQueueState, RenderHealth
+
+# stands in for a reason where the lookup found what it was asked for
+_FOUND = BreakReason("", "")
 
 
 @dataclass(slots=True)
@@ -172,6 +176,17 @@ class AIRadioRenderMixin:
 
         def _forget_lead_in(self, clip_id: str) -> None: ...
 
+        def _note_break_due(self, queue_item: QueueItem, text: str) -> None: ...
+
+        def _note_break_skipped(self, queue_item: QueueItem, code: str) -> None: ...
+
+        def _note_into_song(
+            self,
+            queue_item: QueueItem,
+            seconds: float | None = None,
+            reason: BreakReason | None = None,
+        ) -> None: ...
+
     _render_locks: dict[str, asyncio.Lock]
     _media_cache: dict[str, _CachedClipMedia]
     _engine_loudness: dict[tuple[str, str, str], float]
@@ -195,23 +210,27 @@ class AIRadioRenderMixin:
                 item_id,
                 queue_item.name,
             )
+            self._note_break_skipped(queue_item, "no_prompt")
             raise MediaNotFoundError(f"AI Radio clip {item_id} has no prompt to render")
 
         async with self._lock_for(item_id):
             media = await self._render_clip(queue_item, prompt, item_id)
+            self._note_break_due(
+                queue_item, str(queue_item.extra_attributes.get(ATTR_RENDERED_TEXT) or "")
+            )
             effects = await self._clip_effects(queue_item, media.loudness)
             # a break carrying over the next track keeps its jingle, but not its bed: the
             # track's intro takes its place
             post_effects = ClipEffects(jingle=effects.jingle) if effects else ClipEffects()
             # planned here and never ahead: the plan loads the next track's stream details,
             # which must not happen a whole song early
-            tail_overlap = (
-                await self._plan_post(
+            tail_overlap = None
+            if queue_item.extra_attributes.get(ATTR_ALLOW_POST):
+                tail_overlap = await self._plan_post(
                     queue_item, item_id, dressed_duration(post_effects, media.duration)
                 )
-                if queue_item.extra_attributes.get(ATTR_ALLOW_POST)
-                else None
-            )
+            else:
+                self._note_into_song(queue_item)
 
             if tail_overlap is not None and effects is not None:
                 effects = post_effects if post_effects.jingle else None
@@ -365,6 +384,7 @@ class AIRadioRenderMixin:
             queue_item.name,
         )
         self._mark_unplayable(queue_item)
+        self._note_break_skipped(queue_item, "paused")
         raise MediaNotFoundError(f"AI Radio clip {clip_id} skipped while the breaks are paused")
 
     async def _cached_clip_media(
@@ -502,6 +522,7 @@ class AIRadioRenderMixin:
                     "AI Radio clip %s (%s) skipped: %s", clip_id, queue_item.name, error
                 )
                 self._mark_unplayable(queue_item)
+                self._note_break_skipped(queue_item, "no_weather")
                 raise MediaNotFoundError(f"AI Radio clip {clip_id} has no weather data")
             # weather is optional in this clip, so the LLM must skip it rather than invent it
             for token in empty_weather_tokens:
@@ -546,6 +567,7 @@ class AIRadioRenderMixin:
                 self._record_render_failure(
                     queue_item, f"AI engine '{engine.uid if engine else selected}'"
                 )
+            self._note_break_skipped(queue_item, "generation_failed")
             raise MediaNotFoundError(f"AI Radio clip {clip_id} failed to generate") from err
         text = self._settle_jingles(queue_item, host_id, jingles, text)
         if max_chars > 0:
@@ -627,6 +649,7 @@ class AIRadioRenderMixin:
             # that resolved, or the configured one when none did
             named = engine.uid if engine else (engine_uid or self.get_setup_value(CONF_TTS_ENGINE))
             self._record_render_failure(queue_item, f"TTS engine '{named}'")
+            self._note_break_skipped(queue_item, "tts_failed")
             raise MediaNotFoundError(f"AI Radio clip {clip_id} failed TTS") from err
         if (health := self._render_health(queue_item)) is not None:
             health.record_success(asyncio.get_running_loop().time())
@@ -833,7 +856,11 @@ class AIRadioRenderMixin:
         """Return how far the clip may carry over the next track's intro, or None."""
         if queue_item.extra_attributes.get(ATTR_JINGLE_AFTER):
             # the closing jingle leads into the song, so the voice stays off its intro
-            self._post_skipped(queue_item.name, "a jingle closes the break")
+            self._post_skipped(
+                queue_item,
+                queue_item.name,
+                BreakReason("closing_jingle", "a jingle closes the break"),
+            )
             return None
         next_item = self.mass.player_queues.get_next_item(
             queue_item.queue_id, queue_item.queue_item_id
@@ -853,39 +880,56 @@ class AIRadioRenderMixin:
     ) -> TailOverlap | None:
         """Return how far the clip may carry over the next track's intro, or None."""
         if next_item is None or not isinstance(next_item.media_item, Track):
-            self._post_skipped(queue_item.name, "no next track in the queue")
+            self._post_skipped(
+                queue_item,
+                queue_item.name,
+                BreakReason("no_next_track", "no next track in the queue"),
+            )
             return None
         if not self._mixes_item_boundaries(queue_item.queue_id):
-            self._post_skipped(
-                next_item.name, "the playback method of the player does not mix tracks"
-            )
+            self._post_skipped(queue_item, next_item.name, PLAYER_DOES_NOT_MIX)
             return None
         # which copy of the track streams is only known once its stream details are
         # resolved: the queue resolves them now rather than when the clip nears its end,
         # as it will again then, and moves on to the item after a track it cannot play
         loaded, reason = await self._load_next_item(queue_item)
         if loaded is None:
-            self._post_skipped(next_item.name, reason)
+            self._post_skipped(queue_item, next_item.name, reason)
             return None
         if not isinstance(loaded.media_item, Track):
-            self._post_skipped(loaded.name, "the item that plays next is not a track")
+            self._post_skipped(
+                queue_item,
+                loaded.name,
+                BreakReason("next_not_a_track", "the item that plays next is not a track"),
+            )
             return None
         next_item = loaded
         onset, reason = await self._resolve_vocal_onset(next_item)
         if onset is None:
-            self._post_skipped(next_item.name, reason)
+            self._post_skipped(queue_item, next_item.name, reason)
             return None
         window = self._post_window(queue_item, onset)
         if window < POST_MIN_SECONDS:
             self._post_skipped(
-                next_item.name, f"vocal enters at {onset:.1f}s, too little instrumental intro"
+                queue_item,
+                next_item.name,
+                BreakReason(
+                    "early_vocal",
+                    f"vocal enters at {onset:.1f}s, too little instrumental intro",
+                    seconds=onset,
+                ),
             )
             return None
         overlap = min(window, (clip_duration or 0) - POST_MIN_HEAD_SECONDS)
         if overlap < POST_MIN_SECONDS:
             self._post_skipped(
+                queue_item,
                 next_item.name,
-                f"break is only {clip_duration or 0:.1f}s, too short to carry over",
+                BreakReason(
+                    "break_too_short",
+                    f"break is only {clip_duration or 0:.1f}s, too short to carry over",
+                    seconds=clip_duration or 0,
+                ),
             )
             return None
         self.logger.info(
@@ -894,6 +938,7 @@ class AIRadioRenderMixin:
             overlap,
             onset,
         )
+        self._note_into_song(queue_item, overlap)
         return TailOverlap(duration=round(overlap, 3), next_queue_item_id=next_item.queue_item_id)
 
     def _post_window(self, queue_item: QueueItem, vocal_onset: float) -> float:
@@ -941,7 +986,7 @@ class AIRadioRenderMixin:
             and self._mixes_item_boundaries(queue_item.queue_id)
         )
 
-    async def _load_next_item(self, queue_item: QueueItem) -> tuple[QueueItem | None, str]:
+    async def _load_next_item(self, queue_item: QueueItem) -> tuple[QueueItem | None, BreakReason]:
         """Return the item the queue plays after the clip, loaded, or the reason it has none."""
         try:
             # a show starts on its opening clip, whose playback start waits for this
@@ -950,12 +995,14 @@ class AIRadioRenderMixin:
                     queue_item.queue_id, queue_item.queue_item_id
                 )
         except TimeoutError:
-            return None, f"loading the next track took longer than {POST_LOAD_TIMEOUT:.0f}s"
+            return None, BreakReason(
+                "load_timeout", f"loading the next track took longer than {POST_LOAD_TIMEOUT:.0f}s"
+            )
         except MusicAssistantError as err:
-            return None, f"the next track could not be loaded ({err})"
-        return next_item, ""
+            return None, BreakReason("load_failed", f"the next track could not be loaded ({err})")
+        return next_item, _FOUND
 
-    async def _resolve_vocal_onset(self, queue_item: QueueItem) -> tuple[float | None, str]:
+    async def _resolve_vocal_onset(self, queue_item: QueueItem) -> tuple[float | None, BreakReason]:
         """Return the second the track's vocal enters, and the reason when there is none."""
         # asked side by side, so the slower source alone bounds the wait
         analysis, (lyrics, reason) = await asyncio.gather(
@@ -969,21 +1016,21 @@ class AIRadioRenderMixin:
             "none" if lyrics is None else f"{lyrics:.1f}s",
         )
         if lyrics is None:
-            return analysis, "" if analysis is not None else reason
+            return analysis, reason
         # both sources mostly err early: the analysis on a count-in or a burst in the intro,
         # the lyrics on a credit or ad-lib line. The lyric onset leads, and the analysis
         # replaces it only when it hears the voice clearly later.
         if analysis is not None and analysis - lyrics > POST_ANALYSIS_ONSET_LEAD:
-            return analysis, ""
-        return lyrics, ""
+            return analysis, _FOUND
+        return lyrics, _FOUND
 
-    async def _lyric_vocal_onset(self, media_item: Track) -> tuple[float | None, str]:
+    async def _lyric_vocal_onset(self, media_item: Track) -> tuple[float | None, BreakReason]:
         """Return the second the vocal enters per synced lyrics, and the reason when unknown."""
         return await self._lyric_time(media_item, lyric_onset)
 
     async def _lyric_time(
         self, media_item: Track, read: Callable[[str | None], float | None]
-    ) -> tuple[float | None, str]:
+    ) -> tuple[float | None, BreakReason]:
         """
         Return a second read from a track's synced lyrics, and the reason when there is none.
 
@@ -991,22 +1038,26 @@ class AIRadioRenderMixin:
         :param read: Reads the second from lyrics in LRC format, None when they do not tell.
         """
         if (seconds := read(media_item.metadata.lrc_lyrics)) is not None:
-            return seconds, ""
+            return seconds, _FOUND
         try:
             # the lookup walks every metadata provider, longer than a clip about to air can wait
             async with asyncio.timeout(POST_LYRICS_TIMEOUT):
                 plain, lrc_lyrics = await self.mass.metadata.get_track_lyrics(media_item)
         except TimeoutError:
-            return None, f"lyrics lookup took longer than {POST_LYRICS_TIMEOUT:.0f}s"
+            return None, BreakReason(
+                "lyrics_timeout", f"lyrics lookup took longer than {POST_LYRICS_TIMEOUT:.0f}s"
+            )
         except MusicAssistantError as err:
-            return None, f"lyrics lookup failed ({err})"
+            return None, BreakReason("lyrics_failed", f"lyrics lookup failed ({err})")
         if (seconds := read(lrc_lyrics)) is not None:
-            return seconds, ""
+            return seconds, _FOUND
         if lrc_lyrics:
-            return None, "synced lyrics have no sung line"
+            return None, BreakReason("no_sung_line", "synced lyrics have no sung line")
         if plain:
-            return None, "only unsynced lyrics available, so no vocal timing"
-        return None, "no lyrics found"
+            return None, BreakReason(
+                "unsynced_lyrics", "only unsynced lyrics available, so no vocal timing"
+            )
+        return None, BreakReason("no_lyrics", "no lyrics found")
 
     async def _analysis_vocal_onset(self, queue_item: QueueItem) -> float | None:
         """Return the track's vocal onset from its stored audio analysis, or None."""
@@ -1017,11 +1068,12 @@ class AIRadioRenderMixin:
             streamdetails.item_id, streamdetails.provider
         )
 
-    def _post_skipped(self, item_name: str, reason: str) -> None:
+    def _post_skipped(self, queue_item: QueueItem, item_name: str, reason: BreakReason) -> None:
         """Log why an opted-in break does not carry over the next track."""
         # INFO: only sections that opted in reach here, and a post that quietly does not
         # happen looks the same as one that was never enabled
-        self.logger.info("AI Radio post skipped on %s: %s", item_name, reason)
+        self.logger.info("AI Radio post skipped on %s: %s", item_name, reason.text)
+        self._note_into_song(queue_item, reason=reason)
 
 
 def _clip_filters(clip: _ClipAudio) -> list[str | ComplexFilter]:

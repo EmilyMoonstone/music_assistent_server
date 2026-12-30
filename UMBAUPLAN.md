@@ -72,10 +72,15 @@ Keine Funktion muss technisch wegfallen.
 
 ## Stand
 
-Zweig `feature/mika-radio-2027`. Fertig sind die Schritte 1 bis 7.
+Zweig `feature/mika-radio-2027`. Fertig sind die Schritte 1 bis 7 und das Sendeprotokoll
+(`ai_radio/breaks/log`).
 
-Nächster Schritt: das Sendeprotokoll (Vorlage: Commit 668be16e8), danach das Probehören (Vorlage:
-Commit ca5782c28).
+Nächster Schritt: das Probehören (Vorlage: Commit ca5782c28).
+
+Für die Oberfläche: Das Protokoll kennt neue Gründe, die noch keinen Text haben:
+`player_does_not_mix`, `load_timeout`, `load_failed`, `next_not_a_track` und bei ausgelassenen
+Moderationen `paused`. `staging_failed`, `queue_changed` und `staged_gone` gibt es nicht mehr, und
+`skipped` enthält nur noch `code`, keinen Fehlertext mehr.
 
 Tests: Im Testaufbau fehlen ffmpeg 8 und einige Pakete anderer Anbieter. Deshalb scheitern schon auf
 dem unveränderten Zweig Tests der Tonausgabe. Verglichen wird darum immer gegen den Commit davor.

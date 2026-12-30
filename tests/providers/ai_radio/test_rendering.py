@@ -54,6 +54,7 @@ from music_assistant.helpers.tags import AudioTags
 from music_assistant.helpers.tts import TTSLanguageNotSupportedError
 from music_assistant.models.player_protocol import PlayerProtocol
 from music_assistant.models.plugin import PluginProvider, TTSEngine
+from music_assistant.providers.ai_radio.break_log import AIRadioBreakLogMixin
 from music_assistant.providers.ai_radio.clip_effects import AIRadioClipEffectsMixin
 from music_assistant.providers.ai_radio.constants import (
     ATTR_ALLOW_POST,
@@ -115,6 +116,7 @@ class DummyRenderer(
     AIRadioMemoryMixin,
     AIRadioRenderMixin,
     AIRadioLeadInMixin,
+    AIRadioBreakLogMixin,
     AIRadioClipEffectsMixin,
 ):
     """Minimal harness exposing the render path."""
@@ -3257,3 +3259,67 @@ async def test_the_genre_of_a_queued_song_comes_from_the_library() -> None:
     )
 
     assert await renderer._next_track_genres(item) == {"indie rock"}
+
+
+async def test_a_break_is_logged_with_its_script_and_its_jingles() -> None:
+    """The log shows what was said, what played and how the break went into the next song."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer)
+    renderer.next_genres = set()
+    renderer.llm_reply = "JINGLE: 1\nAFTER: 2\nGood evening."
+    item = _clip_item("sess_001", **TRANSITION, **{ATTR_JINGLE_AFTER_MODE: "always"})
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    [entry] = await renderer.get_break_log()
+    assert entry["queue_item_id"] == "qi_sess_001"
+    assert entry["section"] == "Weather"
+    assert entry["station_id"] == "st"
+    assert entry["text"] == "Good evening."
+    assert entry["jingle_before"] == item.extra_attributes[ATTR_JINGLE] != ""
+    assert entry["jingle_after"] == item.extra_attributes[ATTR_JINGLE_AFTER] != ""
+    assert entry["from_song"] == {"kind": "cut"}
+    assert entry["into_song"] == {"kind": "jingle"}
+    assert entry["skipped"] is None
+
+
+@pytest.mark.parametrize(
+    ("onset", "expected"),
+    [
+        pytest.param(6.0, {"kind": "post", "seconds": 5.6}, id="posts"),
+        pytest.param(
+            0.5, {"kind": "direct", "reason": {"code": "early_vocal", "seconds": 0.5}}, id="no room"
+        ),
+        pytest.param(None, {"kind": "direct", "reason": {"code": "no_lyrics"}}, id="no lyrics"),
+    ],
+)
+async def test_the_log_tells_whether_the_break_posted(
+    onset: float | None, expected: dict[str, Any]
+) -> None:
+    """A post is logged with its overlap, one that did not happen with its reason."""
+    renderer = DummyRenderer()
+    _attach_queue(renderer, [_posting_clip_item()])
+    _attach_post(renderer, _track_item(), analysis_onset=onset)
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    [entry] = await renderer.get_break_log()
+    assert entry["into_song"] == expected
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"), [("fail_generation", "generation_failed"), ("fail_tts", "tts_failed")]
+)
+async def test_the_log_tells_why_a_break_was_left_out(failure: str, code: str) -> None:
+    """A break whose script or voice failed is logged with what failed, not with the error."""
+    renderer = DummyRenderer()
+    setattr(renderer, failure, True)
+    _attach_queue(renderer, [_clip_item("sess_001")])
+
+    with pytest.raises(MediaNotFoundError):
+        await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    [entry] = await renderer.get_break_log()
+    assert entry["skipped"] == {"code": code}

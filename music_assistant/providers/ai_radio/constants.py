@@ -318,6 +318,8 @@ MIN_ECHOED_PHRASE_WORDS = 3
 LEAD_IN_MODES = ("cut", "crossfade")
 # a crossfade kept off the singing that ends up shorter than this is left out
 LEAD_IN_MIN_SECONDS = 1.0
+# how many breaks the editor can look back on
+BREAK_LOG_SIZE = 60
 DEFAULT_LEAD_IN = "cut"
 DEFAULT_LEAD_IN_SECONDS = 3
 LEAD_IN_SECONDS_RANGE = (1, 8)

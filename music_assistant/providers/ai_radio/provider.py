@@ -38,6 +38,7 @@ from music_assistant.helpers.plugin_engines import (
 )
 from music_assistant.models.plugin import PluginProvider
 
+from .break_log import AIRadioBreakLogMixin
 from .clip_effects import AIRadioClipEffectsMixin
 from .constants import (
     CONF_AI_ENGINE,
@@ -81,6 +82,7 @@ class AIRadioProvider(
     AIRadioRuntimeMixin,
     AIRadioRenderMixin,
     AIRadioLeadInMixin,
+    AIRadioBreakLogMixin,
     AIRadioClipEffectsMixin,
     AIRadioJinglesMixin,
     AIRadioMemoryMixin,
@@ -187,6 +189,7 @@ class AIRadioProvider(
             ("ai_radio/engines/tts/list", self.list_tts_engines),
             ("ai_radio/memory/get", self.get_break_memory),
             ("ai_radio/memory/clear", self.clear_break_memory),
+            ("ai_radio/breaks/log", self.get_break_log),
             ("ai_radio/queue_dj/set", self.set_queue_dj),
             ("ai_radio/queue_dj/status", self.get_queue_dj_status),
         )
@@ -197,6 +200,7 @@ class AIRadioProvider(
             "ai_radio/stations/get": Scope.LIBRARY_READ,
             "ai_radio/sections/list": Scope.LIBRARY_READ,
             "ai_radio/sections/get": Scope.LIBRARY_READ,
+            "ai_radio/breaks/log": Scope.QUEUES_READ,
         }
         for command, handler in api_handlers:
             # the queue DJ menu is queue state, not provider config: a client allowed to

@@ -14,6 +14,7 @@ from music_assistant.controllers.streams.constants import get_standard_crossfade
 from music_assistant.controllers.streams.smart_fades.helpers import SMART_CROSSFADE_DURATION
 from music_assistant.models.plugin import LeadIn
 
+from .break_log import PLAYER_DOES_NOT_MIX, BreakReason
 from .constants import (
     ATTR_ALLOW_TALK_OVER,
     DEFAULT_LEAD_IN_SECONDS,
@@ -66,7 +67,15 @@ class AIRadioLeadInMixin:
 
         async def _lyric_time(
             self, media_item: Track, read: Callable[[str | None], float | None]
-        ) -> tuple[float | None, str]: ...
+        ) -> tuple[float | None, BreakReason]: ...
+
+        def _note_from_song(
+            self,
+            queue_item: QueueItem,
+            kind: str,
+            seconds: float | None = None,
+            reason: BreakReason | None = None,
+        ) -> None: ...
 
     # clip id -> the plan made for it
     _lead_in_plans: dict[str, LeadInPlan]
@@ -105,7 +114,11 @@ class AIRadioLeadInMixin:
         song = self._item_before(queue_item)
         if song is None or not isinstance(song.media_item, Track):
             if talk_over and self._plans().get(clip_id) != _NO_SONG:
-                self._talk_over_skipped(queue_item.name, "no song before the break")
+                self._talk_over_skipped(
+                    queue_item,
+                    queue_item.name,
+                    BreakReason("no_song_before", "no song before the break"),
+                )
             self._plans()[clip_id] = _NO_SONG
             return
         seconds = _song_seconds(song)
@@ -116,23 +129,29 @@ class AIRadioLeadInMixin:
             return
         cut = LeadInPlan(song_item_id=song.queue_item_id, song_seconds=seconds)
         self._plans()[clip_id] = cut
+        self._note_from_song(queue_item, "cut")
         reach, reason = self._lead_in_reach(queue_item.queue_id, seconds)
-        if reach <= 0:
+        if reason is not None:
             if talk_over:
-                self._talk_over_skipped(song.name, reason)
+                self._talk_over_skipped(queue_item, song.name, reason)
             return
-        singing_ends, reason = await self._lyric_time(
+        singing_ends, lyrics_reason = await self._lyric_time(
             song.media_item, partial(lyric_end, last_line_seconds=TALK_OVER_LAST_LINE_SECONDS)
         )
         gap = coerce_float(effects.get("post_gap_seconds"), POST_TAIL_GAP)
         outro = None if singing_ends is None else seconds - singing_ends - gap
         if talk_over:
             if outro is None:
-                self._talk_over_skipped(song.name, reason)
+                self._talk_over_skipped(queue_item, song.name, lyrics_reason)
             elif (overlap := _talk_over_overlap(outro, reach, effects)) < POST_MIN_SECONDS:
                 self._talk_over_skipped(
+                    queue_item,
                     song.name,
-                    f"singing ends at {singing_ends:.1f}s of {seconds:.0f}s, too little outro",
+                    BreakReason(
+                        "little_outro",
+                        f"singing ends at {singing_ends:.1f}s of {seconds:.0f}s, too little outro",
+                        seconds=singing_ends,
+                    ),
                 )
             else:
                 self.logger.info(
@@ -149,6 +168,7 @@ class AIRadioLeadInMixin:
                     lead_in=LeadIn(seconds=overlap, fade_in=False, duck_depth=_duck_depth(effects)),
                     talks_over=True,
                 )
+                self._note_from_song(queue_item, "talk_over", overlap)
                 return
         if not crossfade:
             return
@@ -156,15 +176,16 @@ class AIRadioLeadInMixin:
         if outro is not None:
             overlap = min(overlap, outro)
         if overlap < LEAD_IN_MIN_SECONDS:
-            self.logger.info(
-                "AI Radio crossfade left out on %s: its singing runs to the end", song.name
-            )
+            too_sung = BreakReason("singing_to_end", "its singing runs to the end")
+            self.logger.info("AI Radio crossfade left out on %s: %s", song.name, too_sung.text)
+            self._note_from_song(queue_item, "cut", reason=too_sung)
             return
         self._plans()[clip_id] = LeadInPlan(
             song_item_id=song.queue_item_id,
             song_seconds=seconds,
             lead_in=LeadIn(seconds=overlap),
         )
+        self._note_from_song(queue_item, "crossfade", overlap)
 
     def _talks_over(self, queue_item: QueueItem) -> bool:
         """Return whether a break starts over the outro of the song before it."""
@@ -202,27 +223,32 @@ class AIRadioLeadInMixin:
         index = queues.index_by_id(queue_item.queue_id, queue_item.queue_item_id)
         return queues.get_item(queue_item.queue_id, index - 1) if index else None
 
-    def _lead_in_reach(self, queue_id: str, song_seconds: float) -> tuple[float, str]:
+    def _lead_in_reach(
+        self, queue_id: str, song_seconds: float
+    ) -> tuple[float, BreakReason | None]:
         """Return how far from its end a song can blend into a break, and why when it cannot."""
         if song_seconds <= 0:
-            return 0.0, "its length is unknown"
+            return 0.0, BreakReason("unknown_length", "its length is unknown")
         # the queue holds a song's end back for its crossfade, a break reaches no further
         queue = self.mass.player_queues.get(queue_id)
         mode = self.mass.streams.get_crossfade_mode(queue) if queue else CrossfadeMode.DISABLED
         if mode == CrossfadeMode.DISABLED:
-            return 0.0, "crossfade is off in this queue"
+            return 0.0, BreakReason("crossfade_off", "crossfade is off in this queue")
         if not self._mixes_item_boundaries(queue_id):
-            return 0.0, "the playback method of the player does not mix tracks"
+            return 0.0, PLAYER_DOES_NOT_MIX
         held = (
             SMART_CROSSFADE_DURATION
             if mode == CrossfadeMode.SMART_CROSSFADE
             else get_standard_crossfade_duration(self.mass)
         )
-        return min(float(held), song_seconds / 2), ""
+        return min(float(held), song_seconds / 2), None
 
-    def _talk_over_skipped(self, item_name: str, reason: str) -> None:
+    def _talk_over_skipped(
+        self, queue_item: QueueItem, item_name: str, reason: BreakReason
+    ) -> None:
         """Log why an opted-in break does not start over the song before it."""
-        self.logger.info("AI Radio talk-over skipped on %s: %s", item_name, reason)
+        self.logger.info("AI Radio talk-over skipped on %s: %s", item_name, reason.text)
+        self._note_from_song(queue_item, "cut", reason=reason)
 
 
 def _talk_over_overlap(outro: float, reach: float, effects: dict[str, Any]) -> float:
