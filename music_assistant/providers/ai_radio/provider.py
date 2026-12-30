@@ -45,10 +45,12 @@ from .constants import (
     ENGINE_DISCOVERY_TIMEOUT,
     ENGINE_RECHECK_GRACE,
     ENGINE_RETRY_DELAY,
+    JINGLE_PREVIEW_ROUTE,
     SUPPORTED_FEATURES,
     TRANSLATION_OWNER,
 )
 from .hosts import AIRadioHostsMixin
+from .jingles import AIRadioJinglesMixin
 from .media import AIRadioMediaMixin
 from .memory import AIRadioMemoryMixin
 from .models import DJQueueState
@@ -78,6 +80,7 @@ class AIRadioProvider(
     AIRadioRuntimeMixin,
     AIRadioRenderMixin,
     AIRadioClipEffectsMixin,
+    AIRadioJinglesMixin,
     AIRadioMemoryMixin,
     AIRadioHostsMixin,
     AIRadioRunningOrderMixin,
@@ -119,6 +122,7 @@ class AIRadioProvider(
         self._listener_wishes: dict[str, tuple[float, str]] = {}
         # queues whose show start waits for the AI to order the songs
         self._ordering_queues: set[str] = set()
+        self._jingle_previews: dict[str, tuple[Path, float]] = {}
         self._storage_dir = Path(self.mass.storage_path) / "ai_radio" / self.instance_id
         self._stations_file = self._storage_dir / "stations.json"
         self._sections_file = self._storage_dir / "sections.json"
@@ -174,6 +178,10 @@ class AIRadioProvider(
             ("ai_radio/hosts/delete", self.delete_host),
             ("ai_radio/hosts/template", self.host_template),
             ("ai_radio/hosts/presets/list", self.list_host_presets),
+            ("ai_radio/jingles/browse", self.browse_jingles),
+            ("ai_radio/jingles/preview", self.preview_jingle),
+            ("ai_radio/jingles/inspect", self.inspect_jingle),
+            ("ai_radio/jingles/analyze", self.analyze_jingle),
             ("ai_radio/engines/tts/list", self.list_tts_engines),
             ("ai_radio/memory/get", self.get_break_memory),
             ("ai_radio/memory/clear", self.clear_break_memory),
@@ -205,6 +213,11 @@ class AIRadioProvider(
             self._unregister_handles.append(
                 self.mass.register_api_command(command, handler, required_scope=required_scope)
             )
+        self._unregister_handles.append(
+            self.mass.streams.register_dynamic_route(
+                f"{JINGLE_PREVIEW_ROUTE}/*", self._serve_jingle_preview, "GET"
+            )
+        )
         self._unregister_handles.append(
             self.mass.subscribe(self._on_providers_updated, EventType.PROVIDERS_UPDATED)
         )

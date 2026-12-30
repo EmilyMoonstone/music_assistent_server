@@ -385,3 +385,27 @@ EVENT_HOSTS_UPDATED = "hosts_updated"
 EVENT_STATIONS_UPDATED = "stations_updated"
 EVENT_SECTIONS_UPDATED = "sections_updated"
 EVENT_QUEUE_DJ_UPDATED = "queue_dj_updated"
+
+# jingles are picked from Home Assistant's media folder, the one folder every install
+# shares with Music Assistant; browsing stops at its edge
+JINGLE_MEDIA_ROOT = "/media"
+# announcements only play http URLs, so a jingle is previewed through a short-lived link
+# on the stream server that serves just that one file
+JINGLE_PREVIEW_ROUTE = "/ai_radio/jingle_preview"
+JINGLE_PREVIEW_SECONDS = 120
+JINGLE_FILE_EXTENSIONS = frozenset(
+    {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".aiff", ".aif", ".wma"}
+)
+# the AI listens to a jingle once when it is filed, and suggests how to tag it
+JINGLE_ANALYSIS_PROMPT = (
+    "Listen to the attached radio jingle and file it for a radio automation. Reply with "
+    'JSON only, no prose: {{"tags": [], "text": "", "style": ""}}. '
+    "tags: any of {occasions} the jingle suits (general for a plain station ident), any of "
+    "{times} it suits by its mood, plus up to {style_tags} short lowercase English style "
+    "tags for genre, mood and energy, like indie, calm or upbeat. "
+    "text: the words it sings or speaks, in their own language, empty if there are none. "
+    "style: one short sentence on its sound and mood, in the language of the locale "
+    "'{language}'."
+)
+JINGLE_ANALYSIS_STYLE_TAGS = 4
+MAX_JINGLE_STYLE_CHARS = 200

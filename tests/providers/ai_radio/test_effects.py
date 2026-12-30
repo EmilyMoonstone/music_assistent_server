@@ -28,11 +28,14 @@ from music_assistant.providers.ai_radio.effects import (
     default_effects,
     dressed_duration,
     effect_filters,
+    jingle_analysis_prompt,
     jingle_candidates,
     jingle_choice_prompt,
     jingle_occasion,
+    jingle_text_from_lyrics,
     merge_jingle_modes,
     normalize_effects,
+    parse_jingle_analysis,
     pick_jingle,
     resolve_source,
     strip_jingle_words,
@@ -587,3 +590,45 @@ def test_a_script_without_echoes_is_left_as_it_is() -> None:
 
     assert strip_jingle_words(script, [{"text": "Kopf aus, Lautsprecher an"}]) == script
     assert strip_jingle_words(script, []) == script
+
+
+def test_jingle_words_come_from_the_lyrics_without_cue_marks() -> None:
+    """Suno's [Spoken] style marks are dropped from what the jingle says."""
+    lyrics = "[Spoken, dry] Keine Floskeln. Nur gute Musik. Mika am Mikro. [End]"
+
+    assert jingle_text_from_lyrics(lyrics) == "Keine Floskeln. Nur gute Musik. Mika am Mikro."
+    assert jingle_text_from_lyrics("[Jingle]") == ""
+    assert jingle_text_from_lyrics(None) == ""
+
+
+def test_the_analysis_prompt_names_the_tags_and_the_language() -> None:
+    """The AI is told which tags the station acts on and what language to describe in."""
+    prompt = jingle_analysis_prompt("de-DE")
+
+    assert "general, news, weather, intro, outro" in prompt
+    assert "morning, daytime, evening, late_night" in prompt
+    assert "'de-DE'" in prompt
+    assert '{"tags": [], "text": "", "style": ""}' in prompt
+
+
+def test_an_analysis_is_read_into_library_form() -> None:
+    """Tags are normalized and deduplicated, style tags capped, words flattened."""
+    reply = """```json
+    {"tags": ["Late Night", "general", "Indie Pop", "calm", "dreamy", "lo-fi", "warm", "calm"],
+     "text": "Das Radio  für\\nMusikentdecker", "style": "Ruhiger Indie-Pop mit Synths."}
+    ```"""
+
+    analysis = parse_jingle_analysis(reply)
+
+    assert analysis == {
+        "tags": ["late_night", "general", "indie_pop", "calm", "dreamy", "lo-fi"],
+        "text": "Das Radio für Musikentdecker",
+        "style": "Ruhiger Indie-Pop mit Synths.",
+    }
+
+
+@pytest.mark.parametrize("reply", ["", "I cannot hear audio.", "[1, 2]", "{not json}"])
+def test_an_answer_without_a_description_is_an_error(reply: str) -> None:
+    """Anything but a JSON object is reported instead of filing nothing."""
+    with pytest.raises(InvalidDataError, match="did not answer"):
+        parse_jingle_analysis(reply)
