@@ -758,3 +758,36 @@ async def test_stations_are_played_by_everyone_and_edited_by_admins() -> None:
     ):
         assert scopes[command] == Scope.CONFIG_PROVIDERS_WRITE
     assert scopes["ai_radio/stations/wish"] == Scope.QUEUES_CONTROL
+
+
+@pytest.mark.asyncio
+async def test_a_saved_host_keeps_its_effects(provider: Any) -> None:
+    """Effects are stored with the host, and invalid sources are refused."""
+    template = await provider.host_template()
+    template["effects"] = {
+        "jingles": [{"source": "builtin", "tags": ["news"]}],
+        "music_bed": "/media/bed.mp3",
+    }
+
+    saved = await provider.save_host(template)
+
+    assert saved["effects"]["jingles"] == [{"source": "builtin", "tags": ["news"], "text": ""}]
+    assert saved["effects"]["music_bed"] == "/media/bed.mp3"
+    template["effects"] = {"music_bed": "bed.mp3"}
+    with pytest.raises(InvalidDataError):
+        await provider.save_host(template)
+
+
+@pytest.mark.asyncio
+async def test_a_client_unaware_of_effects_does_not_wipe_them(provider: Any) -> None:
+    """Saving a host without any effects key keeps the effects it already had."""
+    template = await provider.host_template()
+    template["effects"] = {"jingles": [{"source": "builtin", "tags": ["intro"]}]}
+    await provider.save_host(template)
+    del template["effects"]
+    template["name"] = "Renamed"
+
+    saved = await provider.save_host(template)
+
+    assert saved["name"] == "Renamed"
+    assert saved["effects"]["jingles"][0]["tags"] == ["intro"]

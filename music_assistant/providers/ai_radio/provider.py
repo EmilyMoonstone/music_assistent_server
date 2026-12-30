@@ -38,6 +38,7 @@ from music_assistant.helpers.plugin_engines import (
 )
 from music_assistant.models.plugin import PluginProvider
 
+from .clip_effects import AIRadioClipEffectsMixin
 from .constants import (
     CONF_AI_ENGINE,
     CONF_TTS_ENGINE,
@@ -76,6 +77,7 @@ async def setup(
 class AIRadioProvider(
     AIRadioRuntimeMixin,
     AIRadioRenderMixin,
+    AIRadioClipEffectsMixin,
     AIRadioMemoryMixin,
     AIRadioHostsMixin,
     AIRadioRunningOrderMixin,
@@ -355,7 +357,11 @@ class AIRadioProvider(
     async def save_host(self, host: dict[str, Any]) -> dict[str, Any]:
         """Create or update a host."""
         async with self._station_lock:
-            normalized = self._normalize_host(deepcopy(host))
+            host = deepcopy(host)
+            # a client that does not know about effects yet must not wipe the ones set
+            if "effects" not in host and (existing := self._hosts.get(str(host.get("id") or ""))):
+                host["effects"] = existing.get("effects")
+            normalized = self._normalize_host(host)
             self._resolve_preset_tag(normalized)
             self._hosts[normalized["id"]] = normalized
             await self._write_hosts()

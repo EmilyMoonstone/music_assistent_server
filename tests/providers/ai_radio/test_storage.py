@@ -414,3 +414,24 @@ def test_write_sections_emits_nothing_when_the_write_fails(
         asyncio.run(dummy._write_sections())
 
     assert not hasattr(dummy, "provider_events")
+
+
+def test_normalize_section_keeps_its_jingle_modes() -> None:
+    """A section may ask for its jingles every time or never; auto is not stored."""
+    storage = DummyStorage()
+    base = {"id": "News", "name": "News", "type": "ai_text", "prompt": "News prompt"}
+
+    normalized = storage._normalize_section(
+        {**base, "jingle_before": "Always", "jingle_after": "never"}
+    )
+    plain = storage._normalize_section({**base, "jingle_before": "auto"})
+
+    assert normalized["jingle_before"] == "always"
+    assert normalized["jingle_after"] == "never"
+    assert storage._normalize_section({**base, "jingle_after": "no_post"})["jingle_after"] == (
+        "no_post"
+    )
+    assert "jingle_before" not in plain
+    assert "jingle_after" not in plain
+    with pytest.raises(InvalidDataError, match="invalid jingle_after"):
+        storage._normalize_section({**base, "jingle_after": "sometimes"})

@@ -49,9 +49,11 @@ from music_assistant.helpers.tts import (
     resolve_tts_stream_path,
 )
 
+from .clip_effects import has_effects
 from .constants import (
     ATTR_ALLOW_POST,
     ATTR_HOST_ID,
+    ATTR_JINGLE_AFTER,
     ATTR_MAX_CHARS,
     ATTR_PROMPT,
     ATTR_QUEUE_DJ,
@@ -89,6 +91,7 @@ from .constants import (
     TTS_SPEECHNORM_FILTER,
     WEATHER_PLACEHOLDER_TOKENS,
 )
+from .effects import ClipEffects, dressed_duration, effect_filters
 from .helpers import coerce_int, format_ai_radio_timestamp, soft_limit_text
 from .post_window import lyric_onset
 
@@ -99,9 +102,11 @@ if TYPE_CHECKING:
     from music_assistant_models.enums import MediaType
     from music_assistant_models.queue_item import QueueItem
 
+    from music_assistant.helpers.dsp import ComplexFilter
     from music_assistant.mass import MusicAssistant
     from music_assistant.models.plugin import TTSEngine
 
+    from .clip_effects import JinglePlan
     from .models import DJQueueState, RenderHealth
 
 
@@ -126,8 +131,11 @@ class _ClipAudio:
 
     path: str
     input_format: AudioFormat
-    gain_db: float
+    # None leaves the voice at the level the engine rendered it at
+    gain_db: float | None
     verify_ssl: bool
+    effects: ClipEffects | None = None
+    voice_seconds: int | None = None
 
 
 class AIRadioRenderMixin:
@@ -145,6 +153,18 @@ class AIRadioRenderMixin:
 
         def _pause_queue_dj(self, queue_id: str, failed_item_id: str) -> None:
             """Pause the queue DJ's breaks until the render cool-down is over."""
+
+        async def _clip_effects(
+            self, queue_item: QueueItem, voice_loudness: float | None
+        ) -> ClipEffects | None: ...
+
+        async def _plan_jingles(
+            self, queue_item: QueueItem, host_id: str, news: bool, prompt: str
+        ) -> JinglePlan: ...
+
+        def _settle_jingles(
+            self, queue_item: QueueItem, host_id: str, plan: JinglePlan, text: str
+        ) -> str: ...
 
     _render_locks: dict[str, asyncio.Lock]
     _media_cache: dict[str, _CachedClipMedia]
@@ -173,13 +193,22 @@ class AIRadioRenderMixin:
 
         async with self._lock_for(item_id):
             media = await self._render_clip(queue_item, prompt, item_id)
+            effects = await self._clip_effects(queue_item, media.loudness)
+            # a break carrying over the next track keeps its jingle, but not its bed: the
+            # track's intro takes its place
+            post_effects = ClipEffects(jingle=effects.jingle) if effects else ClipEffects()
             # planned here and never ahead: the plan loads the next track's stream details,
             # which must not happen a whole song early
             tail_overlap = (
-                await self._plan_post(queue_item, item_id, media.duration)
+                await self._plan_post(
+                    queue_item, item_id, dressed_duration(post_effects, media.duration)
+                )
                 if queue_item.extra_attributes.get(ATTR_ALLOW_POST)
                 else None
             )
+
+            if tail_overlap is not None and effects is not None:
+                effects = post_effects if post_effects.jingle else None
 
         streamdetails = StreamDetails(
             provider=self.instance_id,
@@ -188,7 +217,7 @@ class AIRadioRenderMixin:
             media_type=media_type,
             stream_type=media.stream_type,
             path=media.path,
-            duration=media.duration,
+            duration=dressed_duration(effects or ClipEffects(), media.duration),
             # a talk clip has nothing worth seeking to, and a seek is the one path that
             # would re-fetch a possibly-expired HA url mid-playback
             can_seek=False,
@@ -200,7 +229,7 @@ class AIRadioRenderMixin:
             verify_ssl=media.verify_ssl,
         )
         gain_db = self._loudness_gain(queue_item.queue_id, media.loudness)
-        if gain_db is not None:
+        if gain_db is not None or effects is not None:
             # core never normalizes a sound effect, so the clip is levelled here or it
             # airs noticeably quieter than the music around it
             streamdetails.stream_type = StreamType.CUSTOM
@@ -208,7 +237,12 @@ class AIRadioRenderMixin:
             # constant rather than a handle on the one every clip shares
             streamdetails.decoded_audio_format = replace(TTS_CLIP_PCM_FORMAT)
             streamdetails.data = _ClipAudio(
-                media.path, media.audio_format, gain_db, media.verify_ssl
+                media.path,
+                media.audio_format,
+                gain_db,
+                media.verify_ssl,
+                effects=effects,
+                voice_seconds=media.duration,
             )
         return streamdetails
 
@@ -226,11 +260,7 @@ class AIRadioRenderMixin:
             audio_input=clip.path,
             input_format=clip.input_format,
             output_format=TTS_CLIP_PCM_FORMAT,
-            filter_params=[
-                TTS_SPEECHNORM_FILTER,
-                f"volume={round(clip.gain_db, 2)}dB",
-                f"alimiter=limit={TTS_PEAK_CEILING_DB}dB:level=false:latency=true",
-            ],
+            filter_params=_clip_filters(clip),
             verify_ssl=clip.verify_ssl,
         ):
             yield chunk
@@ -474,6 +504,9 @@ class AIRadioRenderMixin:
         # a section that has to search the web is the news, as is one asking what it reported
         news = web_mode == "force" or RECENT_NEWS_PLACEHOLDER in prompt
         resolved = self._apply_break_memory(resolved, host_id, news=news)
+        jingles = await self._plan_jingles(queue_item, host_id, news, prompt)
+        if jingles.prompt:
+            resolved = f"{resolved}\n\n{jingles.prompt}"
         try:
             text = cast(
                 "str",
@@ -500,6 +533,7 @@ class AIRadioRenderMixin:
                     queue_item, f"AI engine '{engine.uid if engine else selected}'"
                 )
             raise MediaNotFoundError(f"AI Radio clip {clip_id} failed to generate") from err
+        text = self._settle_jingles(queue_item, host_id, jingles, text)
         if max_chars > 0:
             text = soft_limit_text(text, max_chars=max_chars)
         self.logger.debug(
@@ -588,7 +622,8 @@ class AIRadioRenderMixin:
             await self._reference_loudness(
                 engine.uid, language, options, path, duration, verify_ssl
             )
-            if self._wanted_loudness(queue_item.queue_id) is not None
+            # sounds are levelled against the voice, also where the queue does not normalize
+            if self._wanted_loudness(queue_item.queue_id) is not None or has_effects(host)
             else None
         )
         return path, stream_type, audio_format, duration, loudness, verify_ssl
@@ -616,8 +651,21 @@ class AIRadioRenderMixin:
             self._engine_loudness[key] = loudness
         return loudness
 
-    async def _measure_loudness(self, path: str, verify_ssl: bool = True) -> float | None:
-        """Return the integrated loudness of the given audio in LUFS, or None when it fails."""
+    async def _measure_loudness(
+        self,
+        path: str,
+        verify_ssl: bool = True,
+        prefilter: str = TTS_SPEECHNORM_FILTER,
+        max_seconds: int | None = None,
+    ) -> float | None:
+        """
+        Return the integrated loudness of the given audio in LUFS, or None when it fails.
+
+        :param path: The file path or URL of the audio.
+        :param verify_ssl: Whether to check the certificate of an https URL.
+        :param prefilter: The filter the audio is measured behind, empty for none.
+        :param max_seconds: Measure only this much of the start, None for all of it.
+        """
         try:
             returncode, output = await check_output(
                 "ffmpeg",
@@ -627,12 +675,13 @@ class AIRadioRenderMixin:
                 *user_agent_args(path),
                 "-i",
                 path,
-                # measure behind speechnorm: it is what the gain is applied on top of, and it
-                # levels the clip itself, so the reading has to come from its output or the
-                # gain corrects for a level that no longer reaches it. the frame log goes to
+                *(("-t", str(max_seconds)) if max_seconds else ()),
+                # a voice is measured behind speechnorm: it is what the gain is applied on top
+                # of, and it levels the clip itself, so the reading has to come from its output
+                # or the gain corrects for a level that no longer reaches it. the frame log goes to
                 # the verbose level so only the summary lands in the output
                 "-af",
-                f"{TTS_SPEECHNORM_FILTER},ebur128=framelog=verbose",
+                ",".join(filter(None, (prefilter, "ebur128=framelog=verbose"))),
                 "-f",
                 "null",
                 "-",
@@ -768,6 +817,10 @@ class AIRadioRenderMixin:
         self, queue_item: QueueItem, clip_id: str, clip_duration: int | None
     ) -> TailOverlap | None:
         """Return how far the clip may carry over the next track's intro, or None."""
+        if queue_item.extra_attributes.get(ATTR_JINGLE_AFTER):
+            # the closing jingle leads into the song, so the voice stays off its intro
+            self._post_skipped(queue_item.name, "a jingle closes the break")
+            return None
         next_item = self.mass.player_queues.get_next_item(
             queue_item.queue_id, queue_item.queue_item_id
         )
@@ -788,14 +841,7 @@ class AIRadioRenderMixin:
         if next_item is None or not isinstance(next_item.media_item, Track):
             self._post_skipped(queue_item.name, "no next track in the queue")
             return None
-        # the overlap is only mixed at a flow stream's boundary or by a player whose playback
-        # method mixes one track into the next. a group that picks its leader at the play
-        # start is not known yet: a leader that does not mix plays the break whole
-        queue = self.mass.player_queues.get(queue_item.queue_id)
-        protocol = self.mass.player_queues.get_playback_protocol(queue_item.queue_id)
-        if queue is None or not (
-            queue.flow_mode or protocol is None or protocol.mixes_item_boundaries
-        ):
+        if not self._mixes_item_boundaries(queue_item.queue_id):
             self._post_skipped(
                 next_item.name, "the playback method of the player does not mix tracks"
             )
@@ -835,6 +881,31 @@ class AIRadioRenderMixin:
             onset,
         )
         return TailOverlap(duration=round(overlap, 3), next_queue_item_id=next_item.queue_item_id)
+
+    def _mixes_item_boundaries(self, queue_id: str) -> bool:
+        """Return whether one item of the queue can be mixed into the next, as far as known."""
+        # that takes a flow stream or a player whose playback method mixes one track into the
+        # next. a group that picks its leader at the play start is not known yet: a leader that
+        # does not mix plays the break whole
+        queue = self.mass.player_queues.get(queue_id)
+        protocol = self.mass.player_queues.get_playback_protocol(queue_id)
+        return queue is not None and (
+            queue.flow_mode or protocol is None or protocol.mixes_item_boundaries
+        )
+
+    def _post_fits(self, queue_item: QueueItem, vocal_onset: float | None) -> bool:
+        """
+        Return whether a break is set to carry over the next track's intro, and it has one.
+
+        :param queue_item: The clip to look at.
+        :param vocal_onset: The second the next track's vocal enters, None when unknown.
+        """
+        return (
+            bool(queue_item.extra_attributes.get(ATTR_ALLOW_POST))
+            and vocal_onset is not None
+            and vocal_onset - VOICE_OVER_RAMP >= POST_MIN_SECONDS
+            and self._mixes_item_boundaries(queue_item.queue_id)
+        )
 
     async def _load_next_item(self, queue_item: QueueItem) -> tuple[QueueItem | None, str]:
         """Return the item the queue plays after the clip, loaded, or the reason it has none."""
@@ -906,6 +977,18 @@ class AIRadioRenderMixin:
         # INFO: only sections that opted in reach here, and a post that quietly does not
         # happen looks the same as one that was never enabled
         self.logger.info("AI Radio post skipped on %s: %s", item_name, reason)
+
+
+def _clip_filters(clip: _ClipAudio) -> list[str | ComplexFilter]:
+    """Return the filters that level a spoken clip and dress it with its effects."""
+    filters: list[str | ComplexFilter] = []
+    if clip.gain_db is not None:
+        filters += [TTS_SPEECHNORM_FILTER, f"volume={round(clip.gain_db, 2)}dB"]
+    if clip.effects is not None:
+        filters += effect_filters(clip.effects, clip.voice_seconds)
+    # the limiter backstops the peaks of the voice and of whatever was mixed under it
+    filters.append(f"alimiter=limit={TTS_PEAK_CEILING_DB}dB:level=false:latency=true")
+    return filters
 
 
 def _tts_fetch_error(detail: str) -> MusicAssistantError:

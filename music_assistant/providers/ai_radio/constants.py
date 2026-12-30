@@ -172,6 +172,13 @@ ATTR_WEATHER_REQUIRED = "ai_radio_weather_required"
 # per-section opt-in: a break from a section that allows it may carry its tail over the
 # next record's intro (a "post")
 ATTR_ALLOW_POST = "ai_radio_allow_post"
+# the jingles picked to open and to close a clip when its script was written, "" for none
+ATTR_JINGLE = "ai_radio_jingle"
+ATTR_JINGLE_AFTER = "ai_radio_jingle_after"
+# what the clip's section says about a jingle ahead of and after its break, see
+# JINGLE_SLOT_MODES
+ATTR_JINGLE_BEFORE_MODE = "ai_radio_jingle_before_mode"
+ATTR_JINGLE_AFTER_MODE = "ai_radio_jingle_after_mode"
 
 # A post plays the last `overlap` seconds of a break over the next record's intro, with the
 # record ducked under the voice. With a break of B seconds and W seconds of intro before the
@@ -180,6 +187,14 @@ ATTR_ALLOW_POST = "ai_radio_allow_post"
 #   overlap = min(W - VOICE_OVER_RAMP, B - POST_MIN_HEAD_SECONDS)  # noqa: ERA001
 #
 # so the music is back at full level (the stream controller's ramp) when the vocal enters.
+# what a host can change about its posts: the gap between the end of the voice and the vocal,
+# the longest stretch it talks over the intro (0 for no cap), and how far the music drops
+# under the voice
+POST_TAIL_GAP = 0.4
+POST_GAP_RANGE = (0.0, 3.0)
+POST_MAX_RANGE = (0.0, 30.0)
+DEFAULT_POST_DUCK_PERCENT = 60
+POST_DUCK_RANGE = (0, 90)
 POST_MIN_SECONDS = 1.5  # shortest overlap worth doing; below it the break plays whole
 POST_MIN_HEAD_SECONDS = 1.0  # the break keeps at least this much before the record comes in
 # MA's lyrics lookup walks every metadata provider; past this budget the break plays whole
@@ -231,6 +246,86 @@ BREAK_MEMORY_NEWS_INSTRUCTION = (
     "return to one of these when there is a genuinely new development, and then present it "
     "as an update:"
 )
+
+# a host can dress its breaks with sound: jingles from its own library ahead of them, and a
+# music bed under everything it says. A jingle is either the gong Music Assistant ships, or
+# like a bed a file path or URL the user supplies
+EFFECT_BUILTIN_JINGLE = "builtin"
+# the occasions a jingle can be tagged for; a jingle tagged for none of them is general
+JINGLE_OCCASION_TAGS = ("general", "news", "weather", "intro", "outro")
+# the time-of-day tags, each with the local hours [start, end) it covers
+JINGLE_TIME_TAGS: dict[str, tuple[int, int]] = {
+    "morning": (5, 10),
+    "daytime": (10, 17),
+    "evening": (17, 22),
+    "late_night": (22, 5),
+}
+# the slot each show jingle occasion airs in
+JINGLE_SLOT_OCCASIONS = {"start_of_playlist": "intro", "end_of_playlist": "outro"}
+# how often a plain transition opens with a jingle, in percent
+DEFAULT_JINGLE_CHANCE = 20
+JINGLE_SELECTION_MODES = ("ai", "random")
+DEFAULT_JINGLE_SELECTION = "ai"
+MAX_JINGLES = 50
+MAX_JINGLE_TEXT_CHARS = 300
+# a section's say on the jingle ahead of and after its break: "auto" leaves it to the host
+# (and, for the one after, to the LLM), "always" and "never" settle it. "no_post" plays it
+# every time the voice cannot talk over the song instead: over the outro of the one before
+# for the opener, over the intro of the one after (a post) for the closer
+JINGLE_SLOT_MODES = ("auto", "always", "never", "no_post")
+DEFAULT_JINGLE_SLOT_MODE = "auto"
+# a break closes with a jingle of its own accord at most this often, in minutes per host
+DEFAULT_JINGLE_AFTER_GAP_MINUTES = 30
+JINGLE_AFTER_GAP_RANGE = (0, 240)
+# a song singing this soon after it starts leaves no intro to talk over, so a jingle
+# bridges into it instead
+JINGLE_AFTER_EARLY_VOCAL_SECONDS = 3.0
+# what a jingle says is cut to this in the prompt: enough to pick by, few tokens
+JINGLE_PROMPT_TEXT_CHARS = 120
+# the LLM that writes a break also picks its jingles, answering on lines of their own
+JINGLE_LIST_HEADER = "Jingles (number. [tags] words):"
+JINGLE_BEFORE_INSTRUCTION = (
+    "Start your reply with a line 'JINGLE: <number>' for the jingle right before you speak "
+    "({numbers})."
+)
+JINGLE_AFTER_AUTO_INSTRUCTION = (
+    "Then a line 'AFTER: <number or none>' for a jingle after you, into the next song "
+    "({numbers}). Mostly none: only where it fits, like closing the news or when the song "
+    "sings right away.{onset}"
+)
+JINGLE_AFTER_ALWAYS_INSTRUCTION = (
+    "Then a line 'AFTER: <number>' for the jingle after you, into the next song ({numbers})."
+)
+JINGLE_AFTER_ONSET_HINT = " The next song's vocals start after {seconds:.0f}s."
+JINGLE_CHOICE_CLOSING = (
+    "Pick by time of day, the music around and the words. The listeners know every "
+    "jingle, so never say, quote or paraphrase the words of any of them in the script, "
+    "not even of ones you do not pick. Then the script."
+)
+# a jingle phrase this short is too common to take out of a script, like "erste Platte"
+MIN_ECHOED_PHRASE_WORDS = 3
+# how the song before blends into a break that does not talk over its outro: a hard cut
+# or a crossfade, which never reaches back into the singing where the lyrics tell where it
+# ends. A stored "talk_up" (the break at full level over a fixed stretch of the outro, sung
+# or not) reads as a crossfade
+LEAD_IN_MODES = ("cut", "crossfade")
+# a crossfade kept off the singing that ends up shorter than this is left out
+LEAD_IN_MIN_SECONDS = 1.0
+DEFAULT_LEAD_IN = "cut"
+DEFAULT_LEAD_IN_SECONDS = 3
+LEAD_IN_SECONDS_RANGE = (1, 8)
+# how far below the voice the bed sits, in dB
+DEFAULT_MUSIC_BED_LEVEL = -18
+MUSIC_BED_LEVEL_RANGE = (-40, -6)
+# the voice comes in this long before the jingle ends, so the two overlap like on air
+JINGLE_VOICE_OVERLAP_SECONDS = 0.4
+MUSIC_BED_FADE_IN_SECONDS = 1.0
+# the bed plays on this long after the last word, fading out over it
+MUSIC_BED_TAIL_SECONDS = 2.0
+# only the start of a long bed is measured, its level does not change much after that
+EFFECT_MEASURE_SECONDS = 60
+# the level a sound is brought to when neither the queue nor the voice gives a reference
+DEFAULT_EFFECT_LOUDNESS = -16.0
 
 # how a show orders its songs: shuffled, in the playlist's own order, or as a running order
 # the AI puts together like a music director would

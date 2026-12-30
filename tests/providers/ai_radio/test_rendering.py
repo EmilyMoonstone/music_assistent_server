@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
 import shutil
@@ -48,18 +49,25 @@ from music_assistant.constants import (
     CONF_VOLUME_NORMALIZATION_TRACKS,
     PlaybackMethod,
 )
+from music_assistant.helpers.dsp import ComplexFilter
 from music_assistant.helpers.tags import AudioTags
 from music_assistant.helpers.tts import TTSLanguageNotSupportedError
 from music_assistant.models.player_protocol import PlayerProtocol
 from music_assistant.models.plugin import PluginProvider, TTSEngine
+from music_assistant.providers.ai_radio.clip_effects import AIRadioClipEffectsMixin
 from music_assistant.providers.ai_radio.constants import (
     ATTR_ALLOW_POST,
     ATTR_HOST_ID,
+    ATTR_JINGLE,
+    ATTR_JINGLE_AFTER,
+    ATTR_JINGLE_AFTER_MODE,
+    ATTR_JINGLE_BEFORE_MODE,
     ATTR_MAX_CHARS,
     ATTR_PROMPT,
     ATTR_QUEUE_DJ,
     ATTR_RENDERED_TEXT,
     ATTR_SESSION_ID,
+    ATTR_SLOT_WHEN,
     ATTR_STATION_ID,
     ATTR_WEATHER_REQUIRED,
     ATTR_WEB_SEARCH_MODE,
@@ -80,6 +88,7 @@ from music_assistant.providers.ai_radio.constants import (
     TTS_PEAK_CEILING_DB,
     TTS_SPEECHNORM_FILTER,
 )
+from music_assistant.providers.ai_radio.effects import normalize_effects
 from music_assistant.providers.ai_radio.memory import AIRadioMemoryMixin
 from music_assistant.providers.ai_radio.models import DJQueueState, RenderHealth
 from music_assistant.providers.ai_radio.rendering import AIRadioRenderMixin
@@ -100,7 +109,9 @@ def resolved_ai_engine(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return resolve
 
 
-class DummyRenderer(ProviderEventRecorder, AIRadioMemoryMixin, AIRadioRenderMixin):
+class DummyRenderer(
+    ProviderEventRecorder, AIRadioMemoryMixin, AIRadioRenderMixin, AIRadioClipEffectsMixin
+):
     """Minimal harness exposing the render path."""
 
     domain = "ai_radio"
@@ -128,6 +139,9 @@ class DummyRenderer(ProviderEventRecorder, AIRadioMemoryMixin, AIRadioRenderMixi
         self.break_memory_enabled = True
         self.memory_writes = 0
         self.copied_urls: list[str] = []
+        self.llm_reply = "Good evening, it is warm out."
+        # the genres of the song after the clip, None for no song
+        self.next_genres: set[str] | None = None
 
     def get_setup_value(self, key: str, default: Any = None) -> Any:
         """Return the engine every setup value names."""
@@ -150,7 +164,7 @@ class DummyRenderer(ProviderEventRecorder, AIRadioMemoryMixin, AIRadioRenderMixi
         if self.fail_generation:
             raise self.generation_error
         self.llm_prompts.append(prompt)
-        return "Good evening, it is warm out."
+        return self.llm_reply
 
     async def _write_break_memory(self) -> None:
         self.memory_writes += 1
@@ -193,7 +207,16 @@ class DummyRenderer(ProviderEventRecorder, AIRadioMemoryMixin, AIRadioRenderMixi
     async def _probe_duration(self, path: str, verify_ssl: bool = True) -> int | None:
         return 9
 
-    async def _measure_loudness(self, path: str, verify_ssl: bool = True) -> float | None:
+    async def _measure_loudness(
+        self,
+        path: str,
+        verify_ssl: bool = True,
+        prefilter: str = TTS_SPEECHNORM_FILTER,
+        max_seconds: int | None = None,
+    ) -> float | None:
+        if not prefilter:
+            # a jingle or a bed
+            return -20.0
         self.measure_calls.append(path)
         return self.measured_loudness
 
@@ -272,6 +295,15 @@ def _attach_queues(renderer: DummyRenderer, queues: dict[str, list[QueueItem]]) 
                 None,
             ),
             signal_update=lambda _queue_id, items_changed=False: signals.append(items_changed),
+            get_next_item=lambda _queue_id, _item_id: (
+                None
+                if renderer.next_genres is None
+                else SimpleNamespace(
+                    media_item=SimpleNamespace(
+                        metadata=SimpleNamespace(genres=renderer.next_genres)
+                    )
+                )
+            ),
         ),
         metadata=SimpleNamespace(locale="en_US"),
     )
@@ -2629,3 +2661,517 @@ async def test_a_failed_generation_is_not_remembered() -> None:
         await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
 
     assert renderer.memory_writes == 0
+
+
+# a plain transition: no weather or news in it, so only the general jingles fit
+TRANSITION = {ATTR_HOST_ID: "mika", ATTR_SLOT_WHEN: "between_songs", ATTR_PROMPT: "Talk."}
+
+
+def _host_with_effects(renderer: DummyRenderer, **effects: Any) -> None:
+    """Give the renderer a host 'mika' dressing its breaks with the given sounds."""
+    renderer._hosts["mika"] = {"effects": normalize_effects(effects)}
+
+
+def _stub_sound_tags(monkeypatch: pytest.MonkeyPatch, seconds: float = 2.4) -> list[str]:
+    """Make every sound probe report the given length, and return the probed paths."""
+    probed: list[str] = []
+
+    async def fake_parse_tags(path: str, **_kwargs: Any) -> Any:
+        probed.append(path)
+        return SimpleNamespace(duration=seconds)
+
+    monkeypatch.setattr(
+        "music_assistant.providers.ai_radio.clip_effects.async_parse_tags", fake_parse_tags
+    )
+    return probed
+
+
+async def test_a_news_break_opens_with_the_hosts_news_jingle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The news jingle is levelled to the voice, and core learns the longer duration."""
+    probed = _stub_sound_tags(monkeypatch)
+    renderer = DummyRenderer()
+    renderer.measured_loudness = -18.0
+    _host_with_effects(renderer, news_jingle="/media/news.mp3", show_jingle="/media/ident.mp3")
+    _attach_queue(
+        renderer,
+        [_clip_item("sess_001", **{ATTR_HOST_ID: "mika", ATTR_WEB_SEARCH_MODE: "force"})],
+    )
+    _attach_normalization(renderer, target=-14, boost=3)
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    effects = streamdetails.data.effects
+    assert probed == ["/media/news.mp3"]
+    assert effects.bed is None
+    # the voice airs at -14 + 3, so the jingle measured at -20 is lifted by 9 dB
+    assert effects.jingle.gain_db == pytest.approx(9.0)
+    assert streamdetails.duration == 9 + 2
+
+
+async def test_the_first_break_of_a_show_opens_with_the_ident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A show's intro carries the show jingle, and the bed plays under it too."""
+    _stub_sound_tags(monkeypatch)
+    renderer = DummyRenderer()
+    renderer.measured_loudness = -18.0
+    _host_with_effects(
+        renderer, show_jingle="/media/ident.mp3", music_bed="/media/bed.mp3", music_bed_level=-20
+    )
+    _attach_queue(
+        renderer,
+        [_clip_item("sess_001", **{ATTR_HOST_ID: "mika", ATTR_SLOT_WHEN: "start_of_playlist"})],
+    )
+    _attach_normalization(renderer, target=-14, boost=3)
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    effects = streamdetails.data.effects
+    assert effects.jingle.path == "/media/ident.mp3"
+    assert effects.bed.path == "/media/bed.mp3"
+    assert effects.bed.gain_db == pytest.approx(-11.0)
+
+
+async def test_a_sound_that_cannot_be_read_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing file costs the effect, never the break."""
+
+    async def broken_parse_tags(path: str, **_kwargs: Any) -> Any:
+        raise InvalidDataError(f"{path} not found")
+
+    monkeypatch.setattr(
+        "music_assistant.providers.ai_radio.clip_effects.async_parse_tags", broken_parse_tags
+    )
+    renderer = DummyRenderer()
+    renderer.measured_loudness = -18.0
+    _host_with_effects(renderer, news_jingle="/media/missing.mp3")
+    _attach_queue(
+        renderer,
+        [_clip_item("sess_001", **{ATTR_HOST_ID: "mika", ATTR_WEB_SEARCH_MODE: "force"})],
+    )
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert streamdetails.data.effects is None
+    assert streamdetails.duration == 9
+
+
+async def test_effects_play_even_when_the_queue_does_not_normalize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The voice stays untouched, and the sounds are levelled against its own reading."""
+    _stub_sound_tags(monkeypatch)
+    renderer = DummyRenderer()
+    renderer.measured_loudness = -18.0
+    _host_with_effects(renderer, music_bed="/media/bed.mp3", music_bed_level=-20)
+    _attach_queue(renderer, [_clip_item("sess_001", **{ATTR_HOST_ID: "mika"})])
+    _attach_normalization(renderer, enabled=False)
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert streamdetails.stream_type == StreamType.CUSTOM
+    assert streamdetails.data.gain_db is None
+    assert streamdetails.data.effects.bed.gain_db == pytest.approx(-18.0)
+
+
+async def test_the_dressed_clip_keeps_the_limiter_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Voice levelling comes first, the effects after it and the limiter at the very end."""
+    _stub_sound_tags(monkeypatch)
+    captured: dict[str, Any] = {}
+
+    async def fake_ffmpeg_stream(**kwargs: Any) -> AsyncGenerator[bytes]:
+        captured.update(kwargs)
+        yield b"pcm"
+
+    monkeypatch.setattr(
+        "music_assistant.providers.ai_radio.rendering.get_ffmpeg_stream", fake_ffmpeg_stream
+    )
+    renderer = DummyRenderer()
+    renderer.measured_loudness = -18.0
+    _host_with_effects(renderer, music_bed="/media/bed.mp3")
+    _attach_queue(renderer, [_clip_item("sess_001", **{ATTR_HOST_ID: "mika"})])
+    _attach_normalization(renderer, target=-14, boost=3)
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    [chunk async for chunk in renderer.get_audio_stream(streamdetails)]
+
+    params = captured["filter_params"]
+    assert params[:2] == [TTS_SPEECHNORM_FILTER, "volume=7.0dB"]
+    assert any(isinstance(item, ComplexFilter) for item in params)
+    assert params[-1] == f"alimiter=limit={TTS_PEAK_CEILING_DB}dB:level=false:latency=true"
+
+
+async def test_a_host_without_effects_probes_no_sounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bare breaks never pay for a sound lookup."""
+    probed = _stub_sound_tags(monkeypatch)
+    renderer = DummyRenderer()
+    renderer._hosts["mika"] = {"effects": normalize_effects(None)}
+    _attach_queue(renderer, [_clip_item("sess_001", **{ATTR_HOST_ID: "mika"})])
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert probed == []
+    assert streamdetails.data is None or streamdetails.data.effects is None
+
+
+def _jingle_host(renderer: DummyRenderer, selection: str = "ai", chance: int = 100) -> None:
+    """Give 'mika' a library of two general jingles and a news jingle."""
+    renderer._hosts["mika"] = {
+        "effects": normalize_effects(
+            {
+                "jingles": [
+                    {"source": "/media/calm.mp3", "tags": ["calm"], "text": "Mika hier."},
+                    {"source": "/media/indie.mp3", "tags": ["indie"], "text": "Indie!"},
+                    {"source": "/media/news.mp3", "tags": ["news"], "text": "Neues."},
+                ],
+                "jingle_selection": selection,
+                "jingle_chance": chance,
+            }
+        )
+    }
+
+
+async def test_the_llm_picks_the_jingle_and_the_line_is_not_spoken() -> None:
+    """The script's first line names the jingle, and only the script is voiced and kept."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer)
+    renderer.llm_reply = "JINGLE: 2\nGood evening, it is warm out."
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert '1. [calm] "Mika hier."' in renderer.llm_prompts[0]
+    assert "news.mp3" not in renderer.llm_prompts[0]
+    assert item.extra_attributes[ATTR_JINGLE] == "/media/indie.mp3"
+    assert renderer.tts_texts == ["Good evening, it is warm out."]
+    assert renderer._break_memory["mika"][-1]["text"] == "Good evening, it is warm out."
+
+
+async def test_an_unanswered_choice_falls_back_to_the_genre_of_the_next_song() -> None:
+    """When the LLM names no jingle, one tagged for the next song's genre is taken."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer)
+    renderer.next_genres = {"Indie Rock"}
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert item.extra_attributes[ATTR_JINGLE] == "/media/indie.mp3"
+
+
+async def test_random_selection_never_asks_the_llm() -> None:
+    """Left to chance, the prompt carries no jingle options."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, selection="random")
+    item = _clip_item("sess_001", **{ATTR_HOST_ID: "mika", ATTR_WEB_SEARCH_MODE: "force"})
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert "JINGLE" not in renderer.llm_prompts[0]
+    assert item.extra_attributes[ATTR_JINGLE] == "/media/news.mp3"
+
+
+async def test_a_transition_without_luck_opens_without_a_jingle() -> None:
+    """At a 0% chance plain transitions stay bare, and nothing is offered to the LLM."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, chance=0)
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert "JINGLE" not in renderer.llm_prompts[0]
+    assert item.extra_attributes[ATTR_JINGLE] == ""
+
+
+async def test_the_same_jingle_does_not_open_two_breaks_in_a_row() -> None:
+    """The host moves on to another jingle when there is one to move on to."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, selection="random")
+    items = [_clip_item(f"sess_00{n}", **TRANSITION) for n in range(1, 5)]
+    _attach_queue(renderer, items)
+
+    for n in range(1, 5):
+        await renderer.get_stream_details(f"sess_00{n}", MediaType.SOUND_EFFECT)
+
+    picked = [item.extra_attributes[ATTR_JINGLE] for item in items]
+    assert all(first != second for first, second in itertools.pairwise(picked))
+
+
+async def test_the_llm_closes_a_break_with_a_jingle_into_the_next_song() -> None:
+    """With a song to follow, the LLM may name a closer; neither line is voiced."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer)
+    renderer.next_genres = set()
+    renderer.llm_reply = "JINGLE: 1\nAFTER: 2\nGood evening."
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert "'AFTER: <number or none>'" in renderer.llm_prompts[0]
+    assert item.extra_attributes[ATTR_JINGLE] == "/media/calm.mp3"
+    assert item.extra_attributes[ATTR_JINGLE_AFTER] == "/media/indie.mp3"
+    assert renderer.tts_texts == ["Good evening."]
+
+
+async def test_closing_jingles_keep_the_hosts_gap() -> None:
+    """Once a break closed with a jingle, the next ones are not even offered one."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer)
+    renderer.next_genres = set()
+    renderer.llm_reply = "JINGLE: 1\nAFTER: 2\nGood evening."
+    items = [_clip_item(f"sess_00{n}", **TRANSITION) for n in (1, 2)]
+    _attach_queue(renderer, items)
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+    await renderer.get_stream_details("sess_002", MediaType.SOUND_EFFECT)
+
+    assert "AFTER" not in renderer.llm_prompts[1]
+    assert items[1].extra_attributes[ATTR_JINGLE_AFTER] == ""
+
+
+async def test_a_declined_closer_keeps_the_gap_open() -> None:
+    """'none' closes nothing, so the next break may still be offered one."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer)
+    renderer.next_genres = set()
+    renderer.llm_reply = "JINGLE: 1\nAFTER: none\nGood evening."
+    items = [_clip_item(f"sess_00{n}", **TRANSITION) for n in (1, 2)]
+    _attach_queue(renderer, items)
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+    await renderer.get_stream_details("sess_002", MediaType.SOUND_EFFECT)
+
+    assert items[0].extra_attributes[ATTR_JINGLE_AFTER] == ""
+    assert "AFTER" in renderer.llm_prompts[1]
+
+
+async def test_no_closing_jingle_without_a_song_to_lead_into() -> None:
+    """The last break of a show is not offered a closer."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer)
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert "AFTER" not in renderer.llm_prompts[0]
+    assert item.extra_attributes[ATTR_JINGLE_AFTER] == ""
+
+
+async def test_a_section_decides_its_jingles_itself() -> None:
+    """'always' opens a transition despite a 0% chance, 'never' keeps the closer away."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, chance=0)
+    renderer.next_genres = set()
+    renderer.llm_reply = "JINGLE: 2\nGood evening."
+    item = _clip_item(
+        "sess_001",
+        **TRANSITION,
+        **{ATTR_JINGLE_BEFORE_MODE: "always", ATTR_JINGLE_AFTER_MODE: "never"},
+    )
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert "AFTER" not in renderer.llm_prompts[0]
+    assert item.extra_attributes[ATTR_JINGLE] == "/media/indie.mp3"
+    assert item.extra_attributes[ATTR_JINGLE_AFTER] == ""
+
+
+@pytest.mark.parametrize(("post_fits", "closer"), [(False, "/media/indie.mp3"), (True, "")])
+async def test_a_section_can_close_with_a_jingle_only_when_it_cannot_post(
+    post_fits: bool, closer: str
+) -> None:
+    """'no_post' closes every break with a jingle, unless the voice can talk over the intro."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, chance=0)
+    renderer.next_genres = set()
+    renderer.llm_reply = "AFTER: 2\nGood evening."
+    cast("Any", renderer)._post_fits = lambda _item, _onset: post_fits
+    item = _clip_item(
+        "sess_001",
+        **TRANSITION,
+        **{ATTR_JINGLE_BEFORE_MODE: "never", ATTR_JINGLE_AFTER_MODE: "no_post"},
+    )
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert ("AFTER" in renderer.llm_prompts[0]) is not post_fits
+    assert item.extra_attributes[ATTR_JINGLE_AFTER] == closer
+
+
+async def test_a_news_section_can_go_without_its_jingle() -> None:
+    """'never' leaves even the news bare."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, selection="random")
+    item = _clip_item(
+        "sess_001",
+        **{ATTR_HOST_ID: "mika", ATTR_WEB_SEARCH_MODE: "force", ATTR_JINGLE_BEFORE_MODE: "never"},
+    )
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert item.extra_attributes[ATTR_JINGLE] == ""
+
+
+async def test_without_the_llm_the_news_closes_with_another_jingle() -> None:
+    """Left to chance, the news closes with a jingle other than the one it opened with."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, selection="random")
+    renderer.next_genres = set()
+    item = _clip_item("sess_001", **{ATTR_HOST_ID: "mika", ATTR_WEB_SEARCH_MODE: "force"})
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert item.extra_attributes[ATTR_JINGLE] == "/media/news.mp3"
+    assert item.extra_attributes[ATTR_JINGLE_AFTER] in {"/media/calm.mp3", "/media/indie.mp3"}
+
+
+async def test_a_plain_transition_left_to_chance_closes_bare() -> None:
+    """Without the LLM and without a reason, a transition goes straight into the song."""
+    renderer = DummyRenderer()
+    _jingle_host(renderer, selection="random")
+    renderer.next_genres = set()
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert item.extra_attributes[ATTR_JINGLE_AFTER] == ""
+
+
+async def test_the_closing_jingle_is_mixed_in_after_the_voice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The picked closer is levelled like the opener and lengthens the announced break."""
+    _stub_sound_tags(monkeypatch, seconds=3.0)
+    renderer = DummyRenderer()
+    _host_with_effects(renderer, jingles=[{"source": "/media/closer.mp3", "tags": []}])
+    item = _clip_item(
+        "sess_001",
+        **{
+            ATTR_HOST_ID: "mika",
+            ATTR_JINGLE_BEFORE_MODE: "never",
+            ATTR_JINGLE_AFTER_MODE: "always",
+        },
+    )
+    _attach_queue(renderer, [item])
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    effects = streamdetails.data.effects
+    assert item.extra_attributes[ATTR_JINGLE_AFTER] == "/media/closer.mp3"
+    assert effects.after.path == "/media/closer.mp3"
+    assert streamdetails.duration == 9 + 3
+
+
+async def test_the_host_does_not_read_out_the_jingles_words() -> None:
+    """The LLM is told not to repeat a jingle, and an echo it writes anyway is cut."""
+    renderer = DummyRenderer()
+    renderer._hosts["mika"] = {
+        "effects": normalize_effects(
+            {
+                "jingles": [
+                    {"source": "/media/a.mp3", "tags": [], "text": "Kopf aus, Lautsprecher an"}
+                ],
+                "jingle_chance": 100,
+            }
+        )
+    }
+    renderer.llm_reply = "JINGLE: 1\nKopf aus, Lautsprecher an! Guten Abend."
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert "never say, quote or paraphrase" in renderer.llm_prompts[0]
+    assert renderer.tts_texts == ["Guten Abend."]
+
+
+@pytest.mark.parametrize("chance", [100, 0])
+async def test_the_host_does_not_read_out_any_jingle_of_the_station(chance: int) -> None:
+    """Words of a jingle that does not play are cut too, whether one plays or none does."""
+    renderer = DummyRenderer()
+    renderer._hosts["mika"] = {
+        "effects": normalize_effects(
+            {
+                "jingles": [
+                    {"source": "/media/a.mp3", "tags": [], "text": "Kopf aus, Lautsprecher an"},
+                    {"source": "/media/b.mp3", "tags": [], "text": "Staub auf der Nadel"},
+                ],
+                "jingle_chance": chance,
+            }
+        )
+    }
+    # with no jingle on offer the LLM is not asked to pick one, so it writes no choice line
+    choice_line = "JINGLE: 1\n" if chance else ""
+    renderer.llm_reply = f"{choice_line}Guten Abend. Staub auf der Nadel, Gold im Ohr."
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+
+    await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    assert renderer.tts_texts == ["Guten Abend. Gold im Ohr."]
+
+
+@pytest.mark.parametrize("jingle", [True, False])
+async def test_a_break_over_the_intro_keeps_its_jingle_but_not_its_bed(
+    monkeypatch: pytest.MonkeyPatch, jingle: bool
+) -> None:
+    """The next track's intro takes the place of the bed, and the post counts without it."""
+    _stub_sound_tags(monkeypatch)
+    renderer = DummyRenderer()
+    renderer.measured_loudness = -18.0
+    jingles = [{"source": "/media/ident.mp3", "tags": []}] if jingle else []
+    _host_with_effects(renderer, jingles=jingles, jingle_chance=100, music_bed="/media/bed.mp3")
+    post = AsyncMock(return_value=TailOverlap(duration=4.0, next_queue_item_id="next"))
+    cast("Any", renderer)._plan_post = post
+    attributes: dict[str, Any] = {**TRANSITION, ATTR_ALLOW_POST: True}
+    item = _clip_item("sess_001", **attributes)
+    _attach_queue(renderer, [item])
+
+    streamdetails = await renderer.get_stream_details("sess_001", MediaType.SOUND_EFFECT)
+
+    # 9 seconds of voice, and 2 of the jingle ahead of it
+    seconds = 11 if jingle else 9
+    assert post.await_args is not None
+    assert post.await_args.args[2] == seconds
+    assert streamdetails.duration == seconds
+    effects = streamdetails.data.effects
+    assert (effects.jingle.path if effects else None) == ("/media/ident.mp3" if jingle else None)
+    assert effects is None or effects.bed is None
+
+
+async def test_a_closing_jingle_keeps_the_voice_off_the_intro() -> None:
+    """A break that closes with a jingle does not carry over the next track."""
+    renderer = DummyRenderer()
+    attributes: dict[str, Any] = {ATTR_ALLOW_POST: True, ATTR_JINGLE_AFTER: "/media/a.mp3"}
+    item = _clip_item("sess_001", **attributes)
+
+    assert await renderer._plan_post(item, "sess_001", 9) is None
+
+
+async def test_the_genre_of_a_queued_song_comes_from_the_library() -> None:
+    """The queue holds upcoming songs without metadata, so the library names their genre."""
+    renderer = DummyRenderer()
+    item = _clip_item("sess_001", **TRANSITION)
+    _attach_queue(renderer, [item])
+    track = Track(item_id="1", provider="library", name="Song", provider_mappings=set())
+    renderer.mass.player_queues.get_next_item = lambda *_args: SimpleNamespace(media_item=track)
+    stored = SimpleNamespace(metadata=SimpleNamespace(genres={"Indie Rock"}))
+    renderer.mass.music = SimpleNamespace(
+        tracks=SimpleNamespace(get_library_item_by_prov_id=AsyncMock(return_value=stored))
+    )
+
+    assert await renderer._next_track_genres(item) == {"indie rock"}

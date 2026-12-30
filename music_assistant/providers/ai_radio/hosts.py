@@ -25,6 +25,7 @@ from .constants import (
     SONG_TRANSITION_PROMPT,
     WEATHER_UPDATE_PROMPT,
 )
+from .effects import default_effects, normalize_effects
 from .helpers import coerce_int, slugify
 
 if TYPE_CHECKING:
@@ -442,6 +443,7 @@ class AIRadioHostsMixin:
             "section_ids": section_ids,
             "section_order": _convert_hourly_guards(deepcopy(raw_section_order)),
             "merge_section_id": merge_section_id,
+            "effects": normalize_effects(host.get("effects")),
         }
         preset_id = str(host.get("preset_id") or "").strip()
         preset_hash = str(host.get("preset_hash") or "").strip()
@@ -653,6 +655,7 @@ def _compile_preset_host(
         "section_ids": [section["id"] for section in sections],
         "section_order": section_order,
         "merge_section_id": merge_section_id,
+        "effects": default_effects(),
         "preset_id": preset.host_id,
     }
     host["preset_hash"] = _preset_content_hash(

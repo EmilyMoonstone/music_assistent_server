@@ -70,6 +70,9 @@ class PlannedSection:
     weather_required: bool = False
     # when true, the section's break may be split so its tail plays over the next record's intro
     allow_post: bool = False
+    # what the section says about a jingle ahead of and after its break, see JINGLE_SLOT_MODES
+    jingle_before: str = "auto"
+    jingle_after: str = "auto"
     # the sections this plan airs: one id, or every id a merged meta section combines
     section_ids: list[str] = field(default_factory=list)
 
