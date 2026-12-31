@@ -88,7 +88,7 @@ Wiederholt mit FFmpeg 8.1.4 aus `ffmpeg8/` (Herkunft und Prüfsumme in `ffmpeg8/
   unveränderten Original (2c02338c7). Die Länge des letzten Dolby-Stücks hängt von der FFmpeg-Fassung ab.
 - `test_audio_analysis_live_sources.py`: lädt nicht, braucht `beat-this` und damit Torch.
 
-`tests/providers/ai_radio`: 791 bestanden.
+`tests/providers/ai_radio`: 792 bestanden.
 
 Oberfläche: umgezogen auf Version 2.17.423 und geprüft (31.12.2026). Alle 884 Testdateien bestehen
 (12661 Tests), Lint der geänderten Dateien und Build laufen durch. Die Typ-Prüfung deckt nur die Teile
@@ -108,21 +108,80 @@ Pausen keine Sendungskennung trugen.
 Nicht geprüft: echte Player, echte KI- und Sprachdienste, Emilys gespeicherte Daten. Die kommen dran,
 sobald `ma-token.txt` da ist.
 
+## Umschalten und zurück
+
+Grundlage ist der Code beider Fassungen (alt `ca5782c28`, neu dieser Zweig). Mit den echten Daten und in
+der echten App ist nichts davon ausprobiert.
+
+### Was der erste Start umschreibt
+
+Alles liegt im Datenordner der App (`/data`).
+
+| Datei | Was passiert | Kopie, die Music Assistant selbst anlegt |
+|---|---|---|
+| `library.db` | Aufbau 61 → 77. Scheitert das, beginnt der Server mit einer leeren Bibliothek und liest alles neu ein. | `library.db.backup` |
+| `auth.db` (Benutzer, Zugänge) | Aufbau 5 → 7 | keine |
+| `settings.json` | Player-Einstellungen werden aufgeteilt, weitere Umwandlungen folgen. SMB- und NFS-Quellen werden zu lokalen Quellen. | `settings.json.pre-player-split` (Stand davor), `settings.json.backup` (nur der vorletzte Stand) |
+| `ai_radio/<Instanz>/hosts.json` | "höchstens n-mal pro Stunde" wird zum Mindestabstand | keine |
+| `audio_analysis.db` | neu, übernimmt Analysedaten aus `library.db` | entfällt |
+
+`stations.json`, `sections.json`, `queue_dj.json` und `break_memory.json` behalten ihr Format, werden im
+Betrieb aber weiter beschrieben. Die eigenen Kopien reichen für den Rückweg nicht: Für `auth.db` und
+`hosts.json` gibt es keine, und `library.db.backup` fehlt in jeder Home-Assistant-Sicherung.
+
+### Vor dem Umschalten
+
+1. Paket der Oberfläche veröffentlicht und im Server-Zweig eingetragen (nächster Abschnitt). Sonst
+   startet die App mit der Oberfläche ohne die eigenen AI-Radio-Funktionen.
+2. Test mit einer Kopie der echten Daten bestanden.
+3. Bisherige Werte notieren: `server_repo`, `frontend_repo`, `provider_repo`, `safe_mode` und die
+   Version der App. Sie sind hier nicht bekannt.
+4. Laufende Sendungen beenden und die App stoppen.
+5. In Home Assistant eine Teilsicherung nur dieser App anlegen (Einstellungen → System → Sicherungen) und
+   herunterladen. Sie enthält den Datenordner ohne `cache.db`, `collage_images`, `.cache` und
+   `library.db.backup`. `library.db` selbst ist dabei.
+6. Prüfen, dass die Sicherung fertig ist und die App enthält. Erst dann weiter.
+
+### Umschalten
+
+1. `server_repo` auf `EmilyMoonstone/music_assistent_server@feature/mika-radio-2027` setzen,
+   `frontend_repo` leeren, speichern.
+2. App starten und das Protokoll offen lassen. Der erste Start dauert länger. Nicht abbrechen.
+3. Bei `Database migration failed` sofort stoppen und den Rückweg gehen.
+4. Prüfen: Anmeldung, Bibliothek, Player und Gruppen, Musikquellen, Sender, Moderationen, Abschnitte und
+   Jingles. Danach eine kurze Sendung auf einem Player.
+
+### Zurück auf den alten Stand
+
+1. App stoppen.
+2. Die Teilsicherung dieser App wiederherstellen. Nicht nur die Optionen zurückstellen.
+3. Vor dem Start `server_repo`, `frontend_repo` und die Version der App mit den Notizen vergleichen und
+   bei Bedarf zurücksetzen. Startet die App nach dem Wiederherstellen von selbst, sofort stoppen und
+   vergleichen.
+4. App starten und Bibliothek, Player und Sender prüfen.
+
+Alles, was nach dem Umschalten geändert wurde, geht dabei verloren.
+
+**Die alte Fassung nie mit den umgeschriebenen Daten starten.** Sie bricht nicht ab: Sie trägt in
+`library.db` und `auth.db` ihre alte Versionsnummer ein, obwohl der Aufbau neu ist, und überschreibt
+`library.db.backup`. Ist das passiert, hilft nur die Teilsicherung.
+
 ## Weg der Oberfläche in die App
 
 Die Entwickler-App baut die Oberfläche nur, wenn `frontend_repo` gesetzt ist. Bleibt es leer, nimmt sie
 das fertige Paket, dessen Adresse und Prüfsumme in `requirements_all.txt` und `pyproject.toml` des
 Servers stehen. Damit entfällt der Build in der Home-Assistant-VM:
 
-1. Paket bauen: `werkzeug/paket` (fertiger Build plus `pyproject.toml`, ergibt
-   `music_assistant_frontend-2.17.423.post1-py3-none-any.whl`, 10 MB).
+1. Paket bauen: erledigt, `werkzeug/paket/dist2/music_assistant_frontend-2.17.423.post1-py3-none-any.whl`
+   (10 MB, Prüfsumme in `SHA256SUMS` daneben).
 2. Paket als Release im Fork der Oberfläche hochladen.
 3. In beiden Dateien des Server-Zweigs die Zeile `music-assistant-frontend @ …` auf diese Datei und ihre
    Prüfsumme umstellen.
 4. In der App `server_repo: EmilyMoonstone/music_assistent_server@feature/mika-radio-2027` eintragen und
    `frontend_repo` leer lassen.
 
-Schritt 2 und 3 sind noch nicht gemacht.
+Schritt 2 und 3 sind noch nicht gemacht und warten auf Emilys Freigabe. Schritt 4 erst nach "Vor dem
+Umschalten".
 
 ## Annahmen, von Emily noch änderbar
 
