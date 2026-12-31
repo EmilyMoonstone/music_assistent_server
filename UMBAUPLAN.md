@@ -79,9 +79,16 @@ Probehören (`ai_radio/hosts/probe`).
 
 Vergleich der Tontests am 31.12.2026 (`werkzeug/vergleich2.sh 3260d8481`, vor und nach dem Eingriff in
 die Tonmischung): vorher und nachher scheitern genau dieselben 426 Tests, 7140 bestehen vorher, 7161
-nachher (die 21 neuen aus `test_plugin_lead_in.py`). Die Ausfälle kommen fast alle vom FFmpeg 7.1 auf
-diesem Rechner, Music Assistant verlangt 8. Was diese Tests prüfen (vor allem echte Tonausgabe), ist
-damit nicht belegt und muss mit FFmpeg 8 nachgeholt werden. `tests/providers/ai_radio`: 791 bestanden.
+nachher (die 21 neuen aus `test_plugin_lead_in.py`). Die Ausfälle kamen vom
+FFmpeg 7.1 auf diesem Rechner und von fehlenden Paketen.
+
+Wiederholt mit FFmpeg 8.1.4 aus `ffmpeg8/` (Herkunft und Prüfsumme in `ffmpeg8/HERKUNFT.txt`,
+`werkzeug/ffmpeg8-tests.sh`): Von den 426 bleiben zwei Reste.
+- `test_the_segments_of_a_dolby_digital_stream_play_as_the_item`: scheitert genauso auf dem
+  unveränderten Original (2c02338c7). Die Länge des letzten Dolby-Stücks hängt von der FFmpeg-Fassung ab.
+- `test_audio_analysis_live_sources.py`: lädt nicht, braucht `beat-this` und damit Torch.
+
+`tests/providers/ai_radio`: 791 bestanden.
 
 Oberfläche: umgezogen auf Version 2.17.423 und geprüft (31.12.2026). Alle 884 Testdateien bestehen
 (12661 Tests), Lint der geänderten Dateien und Build laufen durch. Die Typ-Prüfung deckt nur die Teile
@@ -93,9 +100,6 @@ Skripte, alle mit Speicherprüfung: `werkzeug/vergleich2.sh`, `werkzeug/ui-tests
 `werkzeug/tsc-teil.sh`.
 
 Danach: die gespeicherten Daten prüfen, sobald `ma-token.txt` da ist.
-
-Tests: Im Testaufbau fehlen ffmpeg 8 und einige Pakete anderer Anbieter. Deshalb scheitern schon auf
-dem unveränderten Zweig Tests der Tonausgabe. Verglichen wird darum immer gegen den Commit davor.
 
 ## Annahmen, von Emily noch änderbar
 
