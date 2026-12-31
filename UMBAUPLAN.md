@@ -131,8 +131,7 @@ Betrieb aber weiter beschrieben. Die eigenen Kopien reichen für den Rückweg ni
 
 ### Vor dem Umschalten
 
-1. Paket der Oberfläche veröffentlicht und im Server-Zweig eingetragen (nächster Abschnitt). Sonst
-   startet die App mit der Oberfläche ohne die eigenen AI-Radio-Funktionen.
+1. Paket der Oberfläche veröffentlicht und im Server-Zweig eingetragen: erledigt (nächster Abschnitt).
 2. Test mit einer Kopie der echten Daten bestanden.
 3. Bisherige Werte notieren: `server_repo`, `frontend_repo`, `provider_repo`, `safe_mode` und die
    Version der App. Sie sind hier nicht bekannt.
@@ -172,16 +171,23 @@ Die Entwickler-App baut die Oberfläche nur, wenn `frontend_repo` gesetzt ist. B
 das fertige Paket, dessen Adresse und Prüfsumme in `requirements_all.txt` und `pyproject.toml` des
 Servers stehen. Damit entfällt der Build in der Home-Assistant-VM:
 
-1. Paket bauen: erledigt, `werkzeug/paket/dist2/music_assistant_frontend-2.17.423.post1-py3-none-any.whl`
-   (10 MB, Prüfsumme in `SHA256SUMS` daneben).
-2. Paket als Release im Fork der Oberfläche hochladen.
-3. In beiden Dateien des Server-Zweigs die Zeile `music-assistant-frontend @ …` auf diese Datei und ihre
-   Prüfsumme umstellen.
-4. In der App `server_repo: EmilyMoonstone/music_assistent_server@feature/mika-radio-2027` eintragen und
-   `frontend_repo` leer lassen.
+1. Paket gebaut und auf Schlüssel, private Adressen und persönliche Daten geprüft: kein Fund.
+2. Das Paket liegt im Fork der Oberfläche auf `feature/mika-radio-2027` im Ordner `release-pakete/`
+   (Commit `e1155e4c`, 10 MB, Prüfsumme in `SHA256SUMS`). Emily hat die Veröffentlichung am 31.12.2026
+   freigegeben. Ein GitHub-Release gibt es nicht, dafür fehlt auf dem Claude-Rechner der Zugang.
+3. `requirements_all.txt` und `pyproject.toml` des Servers zeigen auf genau diesen Commit, mit Prüfsumme.
+4. Offen: In der App `server_repo: EmilyMoonstone/music_assistent_server@feature/mika-radio-2027` eintragen
+   und `frontend_repo` leer lassen. Erst nach "Vor dem Umschalten".
 
-Schritt 2 und 3 sind noch nicht gemacht und warten auf Emilys Freigabe. Schritt 4 erst nach "Vor dem
-Umschalten".
+Geprüft am 31.12.2026: Der öffentliche Download hat die richtige Prüfsumme. In einer frischen Umgebung
+ersetzt das Paket die Original-Oberfläche, der Server lässt sich von der öffentlichen Zweig-Adresse
+installieren und startet. Er liefert alle 478 Dateien der Oberfläche genau so aus wie im Paket.
+Weggelassen wurden aus Platzgründen Torch und die Pakete dazu (`beat-this`, `torchaudio`, `torchlibrosa`,
+`rotary-embedding-torch`), außerdem `yappi`, weil hier ein C-Compiler fehlt.
+
+Bei einem korrigierten Paket: Version hochzählen (`post2`), prüfen, in `release-pakete/` ablegen, hochladen,
+dann Adresse und Prüfsumme in beiden Dateien des Servers ändern. Den Commit mit dem alten Paket nicht
+entfernen, sonst lässt sich ein älterer Server-Stand nicht mehr installieren.
 
 ## Annahmen, von Emily noch änderbar
 
