@@ -83,17 +83,16 @@ nachher (die 21 neuen aus `test_plugin_lead_in.py`). Die Ausfälle kommen fast a
 diesem Rechner, Music Assistant verlangt 8. Was diese Tests prüfen (vor allem echte Tonausgabe), ist
 damit nicht belegt und muss mit FFmpeg 8 nachgeholt werden. `tests/providers/ai_radio`: 791 bestanden.
 
-Oberfläche: halb fertig, als WIP lokal gespeichert, Grundlage ist Version 2.17.423. Alle Konflikte
-sind aufgelöst, aber noch nichts ist geprüft (keine Pakete installiert, kein Typ-Check, keine Tests).
-Nächster Schritt: Pakete installieren, Typ-Check und Tests, `ShowCard.test.ts` vom alten Befehl
-`ai_radio/start` auf `ai_radio/stations/wish` plus normales Abspielen umstellen.
+Oberfläche: umgezogen auf Version 2.17.423 und geprüft (31.12.2026). Alle 884 Testdateien bestehen
+(12661 Tests), Lint der geänderten Dateien und Build laufen durch. Die Typ-Prüfung deckt nur die Teile
+des KI-Radios und alles ab, was sie einbinden, ohne den Router (`werkzeug/tsc-teil.sh`). Für die ganze
+App reichen 1,5 GB nicht, sie muss noch auf einem Rechner mit mehr Speicher laufen. Im Browser und
+gegen einen laufenden Server ist die Oberfläche noch nicht ausprobiert.
+
+Skripte, alle mit Speicherprüfung: `werkzeug/vergleich2.sh`, `werkzeug/ui-tests.sh`,
+`werkzeug/tsc-teil.sh`.
 
 Danach: die gespeicherten Daten prüfen, sobald `ma-token.txt` da ist.
-
-Für die Oberfläche: Das Protokoll kennt neue Gründe, die Texte brauchen:
-`player_does_not_mix`, `load_timeout`, `load_failed`, `next_not_a_track` und bei ausgelassenen
-Moderationen `paused`. `staging_failed`, `queue_changed` und `staged_gone` gibt es nicht mehr, und
-`skipped` enthält nur noch `code`, keinen Fehlertext mehr.
 
 Tests: Im Testaufbau fehlen ffmpeg 8 und einige Pakete anderer Anbieter. Deshalb scheitern schon auf
 dem unveränderten Zweig Tests der Tonausgabe. Verglichen wird darum immer gegen den Commit davor.
