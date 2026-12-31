@@ -34,6 +34,7 @@ from music_assistant.providers.ai_radio.constants import (
     ATTR_SECTION_IDS,
     ATTR_SESSION_ID,
     ATTR_SLOT_WHEN,
+    ATTR_STATION_ID,
     EVENT_QUEUE_DJ_UPDATED,
     RENDER_COOLDOWN_SECONDS,
 )
@@ -2545,6 +2546,21 @@ async def test_a_show_opens_with_an_intro_and_links_its_first_songs(tmp_path: Pa
     fresh = _make_show_dj(tmp_path, [])
     await fresh._load_queue_dj()
     assert fresh._dj_queues["queue-1"].station_id == "morning_show"
+
+
+async def test_the_breaks_of_a_show_carry_its_id(tmp_path: Path) -> None:
+    """The breaks a show's host speaks name the show, so its break log can be read."""
+    dj = _make_show_dj(tmp_path, [_track(index) for index in range(3)])
+
+    await dj.on_queue_start("queue-1", 0)
+
+    clips = [
+        item
+        for item in dj.player_queues.items("queue-1")
+        if item.extra_attributes.get(ATTR_QUEUE_DJ)
+    ]
+    assert clips
+    assert {clip.extra_attributes[ATTR_STATION_ID] for clip in clips} == {"morning_show"}
 
 
 async def test_a_single_track_show_gets_its_intro_and_outro(tmp_path: Path) -> None:

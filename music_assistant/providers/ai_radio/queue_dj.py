@@ -486,7 +486,10 @@ class AIRadioQueueDJMixin:
                     self._dj_queues.pop(queue_id, None)
                     await self._write_queue_dj()
                 return
-            program = self._build_program({"id": "", "name": f"AI DJ {host['name']}"}, host)
+            # the id of the show ends up on its breaks, so the break log can be read per show
+            program = self._build_program(
+                {"id": state.station_id, "name": f"AI DJ {host['name']}"}, host
+            )
             runtime_tokens = await self._prepare_runtime_tokens(program)
             if self._dj_queues.get(queue_id) is not state or state.render_health.cooling_down(
                 asyncio.get_running_loop().time()
