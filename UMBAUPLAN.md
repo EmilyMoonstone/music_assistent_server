@@ -93,13 +93,36 @@ Wiederholt mit FFmpeg 8.1.4 aus `ffmpeg8/` (Herkunft und Prüfsumme in `ffmpeg8/
 Oberfläche: umgezogen auf Version 2.17.423 und geprüft (31.12.2026). Alle 884 Testdateien bestehen
 (12661 Tests), Lint der geänderten Dateien und Build laufen durch. Die Typ-Prüfung deckt nur die Teile
 des KI-Radios und alles ab, was sie einbinden, ohne den Router (`werkzeug/tsc-teil.sh`). Für die ganze
-App reichen 1,5 GB nicht, sie muss noch auf einem Rechner mit mehr Speicher laufen. Im Browser und
-gegen einen laufenden Server ist die Oberfläche noch nicht ausprobiert.
+App reichen 1,5 GB nicht, sie muss noch auf einem Rechner mit mehr Speicher laufen.
 
 Skripte, alle mit Speicherprüfung: `werkzeug/vergleich2.sh`, `werkzeug/ui-tests.sh`,
 `werkzeug/tsc-teil.sh`.
 
-Danach: die gespeicherten Daten prüfen, sobald `ma-token.txt` da ist.
+Probelauf am 31.12.2026 (`probelauf/start.sh`): der Server mit der neuen Oberfläche, erfundenen Songs,
+einem nachgemachten KI- und Sprachdienst und zwei Schein-Playern, in einem Netzbereich ohne Verbindung
+nach außen. Zwei Sendungen liefen durch, der Tonstrom wurde aufgenommen und ausgewertet: Begrüßung,
+Jingles, Überblenden, Sprechen über Outro und Intro, KI-Reihenfolge, Hörerwunsch, Probehören, Protokoll
+und Neustart funktionieren. Gefunden und behoben: Das Protokoll einer Sendung blieb leer, weil ihre
+Pausen keine Sendungskennung trugen.
+
+Nicht geprüft: echte Player, echte KI- und Sprachdienste, Emilys gespeicherte Daten. Die kommen dran,
+sobald `ma-token.txt` da ist.
+
+## Weg der Oberfläche in die App
+
+Die Entwickler-App baut die Oberfläche nur, wenn `frontend_repo` gesetzt ist. Bleibt es leer, nimmt sie
+das fertige Paket, dessen Adresse und Prüfsumme in `requirements_all.txt` und `pyproject.toml` des
+Servers stehen. Damit entfällt der Build in der Home-Assistant-VM:
+
+1. Paket bauen: `werkzeug/paket` (fertiger Build plus `pyproject.toml`, ergibt
+   `music_assistant_frontend-2.17.423.post1-py3-none-any.whl`, 10 MB).
+2. Paket als Release im Fork der Oberfläche hochladen.
+3. In beiden Dateien des Server-Zweigs die Zeile `music-assistant-frontend @ …` auf diese Datei und ihre
+   Prüfsumme umstellen.
+4. In der App `server_repo: EmilyMoonstone/music_assistent_server@feature/mika-radio-2027` eintragen und
+   `frontend_repo` leer lassen.
+
+Schritt 2 und 3 sind noch nicht gemacht.
 
 ## Annahmen, von Emily noch änderbar
 
