@@ -72,13 +72,16 @@ Keine Funktion muss technisch wegfallen.
 
 ## Stand
 
-Zweig `feature/mika-radio-2027` in beiden Ordnern (`server`, `frontend`). Angehalten, bis es wieder
-freigegeben wird.
+Zweig `feature/mika-radio-2027` in beiden Ordnern (`server`, `frontend`).
 
 Der Server-Teil ist umgezogen: Schritte 1 bis 7, das Sendeprotokoll (`ai_radio/breaks/log`) und das
-Probehören (`ai_radio/hosts/probe`). Der breite Vergleich der Tontests vor und nach dem Umbau wurde
-durch einen Neustart abgebrochen und ist noch offen: `werkzeug/vergleich.sh 3260d8481` (braucht rund
-850 MB Speicher und über eine Stunde).
+Probehören (`ai_radio/hosts/probe`).
+
+Vergleich der Tontests am 31.12.2026 (`werkzeug/vergleich2.sh 3260d8481`, vor und nach dem Eingriff in
+die Tonmischung): vorher und nachher scheitern genau dieselben 426 Tests, 7140 bestehen vorher, 7161
+nachher (die 21 neuen aus `test_plugin_lead_in.py`). Die Ausfälle kommen fast alle vom FFmpeg 7.1 auf
+diesem Rechner, Music Assistant verlangt 8. Was diese Tests prüfen (vor allem echte Tonausgabe), ist
+damit nicht belegt und muss mit FFmpeg 8 nachgeholt werden. `tests/providers/ai_radio`: 791 bestanden.
 
 Oberfläche: halb fertig, als WIP lokal gespeichert, Grundlage ist Version 2.17.423. Alle Konflikte
 sind aufgelöst, aber noch nichts ist geprüft (keine Pakete installiert, kein Typ-Check, keine Tests).
