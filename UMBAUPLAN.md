@@ -60,7 +60,7 @@ Keine Funktion muss technisch wegfallen.
 9. Eigene Oberfläche (32 eigene Commits, 13 Dateien mit Konflikten im Probelauf)
 10. Test mit einer Kopie der echten Daten, dann Probe hören
 
-## Gespeicherte Daten (nur am Code geprüft, echte Dateien noch nicht)
+## Gespeicherte Daten
 
 - Dateinamen und Formatversionen sind in beiden Fassungen gleich (`stations.json` v3, `hosts.json`
   v1, `sections.json` v1). Eine eigene Umwandlung ist nach dem Code nicht nötig.
@@ -105,13 +105,22 @@ Jingles, Überblenden, Sprechen über Outro und Intro, KI-Reihenfolge, Hörerwun
 und Neustart funktionieren. Gefunden und behoben: Das Protokoll einer Sendung blieb leer, weil ihre
 Pausen keine Sendungskennung trugen.
 
-Nicht geprüft: echte Player, echte KI- und Sprachdienste, Emilys gespeicherte Daten. Die kommen dran,
-sobald `ma-token.txt` da ist.
+Test mit einer Kopie der echten Daten am 31.12.2026 (nur gelesen, `probelauf/uebernahme.py`):
+- 5 Sender, 5 Moderationen und 30 Abschnitte kommen vollständig an, auch nach einmal Speichern. Texte,
+  Stimmen, Jingles, Reihenfolge und Wahrscheinlichkeiten sind gleich.
+- Geändert wird nur `hosts.json`: "höchstens 1-mal pro Stunde" wird an drei Stellen zu 60 Minuten Abstand.
+  Regeln mit 0 (keine Grenze) fallen weg.
+- Je Sender lief eine ganze Sendung auf Schein-Playern, mit nachgemachter KI, Stimme und Wetter und
+  Ersatzdateien für Musik und Jingles: keine stille Sekunde, Mindestabstände bei Mika nachgezählt.
+- Die Befehle `ai_radio/start`, `ai_radio/stop` und `ai_radio/status` gibt es nicht mehr. Ein Sender startet
+  über `ai_radio://radio/<Sender>` und endet mit den normalen Wiedergabetasten.
+- Nicht geprüft: echte Player, KI, Stimmen, Jingle-Dateien und Wiedergabelisten, dazu die übrigen Daten von
+  Music Assistant (Bibliothek, Benutzer, Player-Einstellungen).
 
 ## Umschalten und zurück
 
-Grundlage ist der Code beider Fassungen (alt `ca5782c28`, neu dieser Zweig). Mit den echten Daten und in
-der echten App ist nichts davon ausprobiert.
+Grundlage ist der Code beider Fassungen (alt `ca5782c28`, neu dieser Zweig). Mit echten Daten geprüft
+sind nur Sender, Moderationen und Abschnitte, in der echten App ist noch nichts ausprobiert.
 
 ### Was der erste Start umschreibt
 
@@ -132,7 +141,7 @@ Betrieb aber weiter beschrieben. Die eigenen Kopien reichen für den Rückweg ni
 ### Vor dem Umschalten
 
 1. Paket der Oberfläche veröffentlicht und im Server-Zweig eingetragen: erledigt (nächster Abschnitt).
-2. Test mit einer Kopie der echten Daten bestanden.
+2. Test mit einer Kopie der Sender, Moderationen und Abschnitte: bestanden.
 3. Bisherige Werte notieren: `server_repo`, `frontend_repo`, `provider_repo`, `safe_mode` und die
    Version der App. Sie sind hier nicht bekannt.
 4. Laufende Sendungen beenden und die App stoppen.
@@ -193,4 +202,3 @@ entfernen, sonst lässt sich ein älterer Server-Stand nicht mehr installieren.
 
 1. Hörerwunsch: Startknopf mit Wunschfeld in der eigenen Oberfläche, gilt einmal für diese Sendung.
 2. Laufende Sendung: vorerst die normalen Wiedergabetasten, keine eigene Anzeige mit Stopp.
-3. Für den Test wird noch eine Kopie der drei Dateien gebraucht (nur lesen), der Zugang fehlt.
